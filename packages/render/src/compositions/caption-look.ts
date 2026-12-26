@@ -1,4 +1,5 @@
 import { CAPTION_FONT_METRICS, type CaptionLook, type CaptionLookFont, type RenderCaptionWord } from '@docengine/core';
+import { CLAUSE_END, breakCost, leadsToItsName } from './captions.ts';
 
 /**
  * A caption look on a frame (CAPS-1, SW-041), pure: where each line of a cue sits, at what size, with what outline
@@ -82,24 +83,39 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 
 const joined = (ws: readonly { text: string }[]) => ws.map((w) => w.text).join(' ');
 
+/** What two lines of uneven widths cost, beside a break (breakCost): their difference as a share of the band, squared. */
+const UNEVEN_LINES = 4;
+/**
+ * What a line of one word costs in a caption of three or more (KI-988: "at the helicopter / base."): as much as a line
+ * that ends on "the" (breakCost), so that of those two the more even one is drawn, and far less than a split number.
+ * Nothing at a comma, where the word alone reads as the voice says it ("Inside, / the explosives").
+ */
+const LONE_WORD = 2;
+/** What it costs to part "Dr." from its name over two lines ("asked Dr. / Snow"): as much as to split a number. */
+const FROM_ITS_NAME = 8;
+
 /**
  * A cue's words as the look's lines: one line when it holds at most `lineChars` characters and fits the band at the
- * look's size; else (two lines allowed) split where the wider of the two lines is narrowest (the first no wider than
- * it must be: on a tie, the shorter first line), so a two-line cue keeps the look's size wherever it can.
+ * look's size; else (two lines allowed) split where it reads best among the splits whose two lines fit the band at
+ * that size (KI-988): at a comma or a phrase and near the middle, not after "of the" or "Dr." or inside a number, and
+ * rather with no word alone on a line. When no split fits, split where the wider of the two lines is narrowest (on a tie, the
+ * shorter first line), so the cue is drawn no smaller than it has to be.
  */
 export function captionLookLines(look: CaptionLook, words: readonly RenderCaptionWord[], bandEm: number): RenderCaptionWord[][] {
   const em = (ws: readonly RenderCaptionWord[]) => textWidthEm(joined(ws), look.font) + 2 * look.outline;
   if (look.maxLines === 1 || words.length < 2 || (joined(words).length <= look.lineChars && em(words) <= bandEm)) return [[...words]];
-  let best = 1;
-  let bestWidth = Infinity;
-  for (let k = 1; k < words.length; k++) {
-    const w = Math.max(em(words.slice(0, k)), em(words.slice(k)));
-    if (w < bestWidth - 1e-9) {
-      best = k;
-      bestWidth = w;
-    }
-  }
-  return [words.slice(0, best), words.slice(best)];
+  const splits = words.slice(1).map((_, i) => {
+    const at = i + 1;
+    const [first, second] = [em(words.slice(0, at)), em(words.slice(at))];
+    const uneven = UNEVEN_LINES * ((first - second) / bandEm) ** 2;
+    const alone = words.length > 2 && (at === 1 || at === words.length - 1) && !CLAUSE_END.test(words[i]!.text);
+    const cost = breakCost(words, at) + uneven + (alone ? LONE_WORD : 0) + (leadsToItsName(words, i) ? FROM_ITS_NAME : 0);
+    return { at, width: Math.max(first, second), cost };
+  });
+  const fitting = splits.filter((s) => s.width <= bandEm);
+  const least = (of: typeof splits, by: 'cost' | 'width') => of.reduce((a, b) => (b[by] < a[by] - 1e-9 ? b : a));
+  const { at } = fitting.length ? least(fitting, 'cost') : least(splits, 'width');
+  return [words.slice(0, at), words.slice(at)];
 }
 
 /** The lines of a cue as the look draws them on a width × height frame. */

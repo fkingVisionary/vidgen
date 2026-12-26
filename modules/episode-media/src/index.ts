@@ -57,7 +57,18 @@ export {
   sameMasterSize,
   type EpisodeMaster,
 } from './master.ts';
-export { findStoryCaptionPreview, previewStoryCaptions, storyCaptionPreviewAsset, storyPreviewAssetId, type StoryCaptionPreview, type StoryCaptionPreviewAsset, type StoryPreviewSource } from './story-preview.ts';
+export {
+  findStoryCaptionPreview,
+  previewStoryCaptions,
+  storyCaptionPreviewAsset,
+  storyCaptionPreviews,
+  storyPreviewAssetId,
+  storyPreviewKey,
+  type StoryCaptionPreview,
+  type StoryCaptionPreviewAsset,
+  type StoryPreviews,
+  type StoryPreviewSource,
+} from './story-preview.ts';
 export {
   AV_TOLERANCE_MS,
   CAPTION_WORDS_TOLERANCE,

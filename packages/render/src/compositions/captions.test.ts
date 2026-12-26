@@ -1,6 +1,8 @@
-import type { RenderCaptionWord } from '@docengine/core';
+import { CaptionLook, sentenceEndMarks, type RenderCaptionWord } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
+import { captionLookLayout, captionLookLines, textWidthEm } from './caption-look.ts';
 import { buildCaptionCues, captionLines, cleanCaptionWords, cueAt } from './captions.ts';
+import { STORY_ONE_MS, STORY_ONE_WORDS } from './story-one-words.fixture.ts';
 
 /** Words 300 ms apart, each 250 ms long, from a sentence. */
 const words = (text: string, gapAfter: Record<number, number> = {}): RenderCaptionWord[] => {
@@ -221,6 +223,207 @@ describe('a full stop that ends no sentence (KI-916: "...asked Dr." / "Snow to l
       expect(cues.flatMap((c) => c.words), style).toEqual(w);
       for (const c of cues) expect(c.startMs, style).toBe(c.words[0]!.startMs);
       expect(cues.every((c, i) => i === 0 || c.startMs >= cues[i - 1]!.endMs), style).toBe(true);
+    }
+  });
+});
+
+/** Say What?'s look (the channel module is not a dependency of the renderer: the numbers are copied). */
+const LOOK = CaptionLook.parse({
+  font: 'Montserrat ExtraBold',
+  size: 0.086,
+  lineHeight: 1.12,
+  outline: 0.09,
+  shadow: 0.07,
+  colours: { text: '#FFFFFF', spoken: '#FFD700', outline: '#0B0B0E', shadow: '#0B0B0E' },
+  maxLines: 2,
+  lineChars: 17,
+  band: { x0: 0.25, x1: 0.75, baseline: 0.89 },
+});
+const inLook = (w: readonly RenderCaptionWord[], cuts: number[] = []) => buildCaptionCues(w, 'bold', cuts, { look: LOOK });
+/** The frame a time is drawn from, at 30 a second. */
+const frameOf = (ms: number) => Math.ceil((ms * 30) / 1000 - 1e-9);
+
+/**
+ * KI-988: filled word by word, story 1's captions left 22 words standing alone and ten gone in under 0.7 s ("No police
+ * helicopter will follow" and "it."), split "60 million | kronor", and blinked off between captions 83 times.
+ */
+describe('captions of a look: cut where the whole stretch reads best (KI-988)', () => {
+  it.each([
+    ['No police helicopter will follow it.', ['No police helicopter', 'will follow it.']],
+    // A comma is a good place, and no caption ends on "of", "the" or "a".
+    ['Along the way, one of them pulls a sledgehammer.', ['Along the way,', 'one of them pulls a sledgehammer.']],
+    ['The robbers blew the skylight with explosives and left.', ['The robbers blew the skylight', 'with explosives and left.']],
+    // Short enough for one caption: one caption.
+    ['And they waited.', ['And they waited.']],
+    ['Done.', ['Done.']],
+    // A word longer than a caption may be stands alone, and nothing is lost.
+    ['He said Donaudampfschifffahrtsgesellschaftskapitaen twice.', ['He said', 'Donaudampfschifffahrtsgesellschaftskapitaen', 'twice.']],
+  ])('%s', (line, cues) => {
+    expect(texts(inLook(words(line)))).toEqual(cues);
+  });
+
+  it.each([
+    ['He boarded the plane in Portland on November 24 with a bag.', 'November 24'],
+    ['He boarded the last plane out of Portland November 24, 1971 with a bag.', '24, 1971'],
+    ['They waited there until the 24th of November and then they left.', '24th of November'],
+    ['It gave the police a date, the fifteenth of September at the latest.', 'fifteenth of September'],
+    ['What was left in the counting centre was 60 million kronor in cash.', '60 million kronor'],
+    ['The old bank on the corner opened at 7:15 a.m. and nobody noticed.', '7:15 a.m.'],
+    ['Then at the very same place at eight minutes past five the phone rang.', 'eight minutes past five'],
+    ['The doors at the front of the bank opened at five thirty-eight that day.', 'five thirty-eight'],
+    ['The snow that morning lay on the roof of the bank 20 centimetres or 8 inches deep.', '8 inches'],
+    ['They got away from the train with two hundred and fifty pounds of gold.', 'two hundred and fifty pounds'],
+    ['The bill for the whole thing came to three hundred and twelve pounds.', 'three hundred and twelve'],
+    ['The job took all of them about two and a half years to prepare.', 'two and a half years'],
+  ])('never cuts inside a number, a date or a time: %s (%s)', (line, whole) => {
+    // Wherever in the caption the voice comes to it: a longer or shorter run of words before it.
+    for (const before of ['', 'So ', 'And so then ', 'Nobody ever found out why ']) {
+      const cues = texts(inLook(words(before + line)));
+      expect(cues.some((c) => c.includes(whole)), `${whole} in ${cues.join(' | ')}`).toBe(true);
+    }
+  });
+
+  it('keeps the forced breaks: a sentence end, a scene cut, a pause of 500 ms, and "Dr." with its name', () => {
+    expect(texts(inLook(words('They left. He stayed.')))).toEqual(['They left.', 'He stayed.']);
+    expect(texts(inLook(words('He was never seen again.'), [600]))).toEqual(['He was', 'never seen again.']);
+    // The words end 50 ms before the next starts: a pause of 499 ms, and one of 500.
+    expect(texts(inLook(words('He was never seen again.', { 1: 449 })))).toEqual(['He was never seen again.']);
+    expect(texts(inLook(words('He was never seen again.', { 1: 450 })))).toEqual(['He was', 'never seen again.']);
+    const doctor = 'The mayor of the city asked Dr. Snow to look at the pump.';
+    for (const before of ['', 'So ', 'And then ', 'Late that night ']) expect(texts(inLook(words(before + doctor))).join(' | ')).toContain('Dr. Snow');
+  });
+
+  it('holds a caption until the next one over a blank of 12 frames or fewer, and leaves a longer one blank', () => {
+    /** A sentence, a silence of `ms`, another sentence: until when the first is held, and when the second starts. */
+    const over = (ms: number, cuts: number[] = []) => {
+      const w = words('They left. He stayed.', { 1: ms - 50 });
+      const [first, second] = inLook(w, cuts);
+      return { held: first!.endMs === second!.startMs, blankFrames: frameOf(second!.startMs) - frameOf(first!.endMs), endMs: first!.endMs };
+    };
+    // The hold is 200 ms: the blanks were 10 ms (no frame or one), 180 (5), 390 (12) and 700 (21).
+    for (const ms of [210, 380, 590]) expect(over(ms), String(ms)).toMatchObject({ held: true });
+    expect(over(900)).toEqual({ held: false, blankFrames: 21, endMs: 750 });
+    // Not over a scene cut: there the caption goes with its scene (it is cut 100 ms after the last word).
+    expect(over(380, [650])).toMatchObject({ held: false, endMs: 650 });
+    // Without a look nothing changes: the hold runs out.
+    const plain = buildCaptionCues(words('They left. He stayed.', { 1: 330 }), 'bold');
+    expect(plain[0]!.endMs).toBe(750);
+    // Wherever a blank falls between two frames, one of 12 or fewer is never left.
+    for (let ms = 200; ms <= 900; ms += 7) {
+      const { held, blankFrames } = over(ms);
+      expect(held || blankFrames > 12, `${ms} ms: ${blankFrames} frames`).toBe(true);
+    }
+  });
+
+  describe('story 1 (1,184 words)', () => {
+    const cues = inLook(STORY_ONE_WORDS);
+    const seconds = (c: (typeof cues)[number]) => (c.endMs - c.startMs) / 1000;
+
+    it('shows every word once, in order, at its own time, and never two captions at once', () => {
+      expect(STORY_ONE_WORDS).toHaveLength(1184);
+      expect(cues.flatMap((c) => c.words)).toEqual(STORY_ONE_WORDS);
+      for (const [i, c] of cues.entries()) {
+        expect(c.startMs).toBe(c.words[0]!.startMs);
+        expect(c.endMs).toBeGreaterThanOrEqual(c.words.at(-1)!.endMs);
+        if (i > 0) expect(c.startMs).toBeGreaterThanOrEqual(cues[i - 1]!.endMs);
+      }
+      expect(cues.at(-1)!.endMs).toBeLessThanOrEqual(STORY_ONE_MS + 200);
+    });
+
+    it('leaves no word over: a caption of one word is a sentence of one word ("Eight.", "Done.")', () => {
+      expect(texts(cues.filter((c) => c.words.length === 1))).toEqual(['Eight.', 'Done.']);
+      // Gone in under 0.7 s: that sentence alone, as short as it is said.
+      expect(texts(cues.filter((c) => seconds(c) < 0.7))).toEqual(['Done.']);
+      // As it was: 22 alone, ten under 0.7 s.
+      const before = buildCaptionCues(STORY_ONE_WORDS, 'bold');
+      expect(before.filter((c) => c.words.length === 1)).toHaveLength(22);
+      expect(before.filter((c) => seconds(c) < 0.7)).toHaveLength(10);
+      expect(texts(before)).toContain('it.');
+    });
+
+    it('keeps to 34 characters and eight words, and breaks at every sentence end', () => {
+      for (const t of texts(cues)) {
+        expect(t.length, t).toBeLessThanOrEqual(34);
+        expect(t.split(' ').length, t).toBeLessThanOrEqual(8);
+      }
+      const ends = sentenceEndMarks(STORY_ONE_WORDS.map((w) => w.text));
+      const last = new Set(cues.map((c) => c.words.at(-1)!.startMs));
+      STORY_ONE_WORDS.forEach((w, i) => ends[i] && expect(last.has(w.startMs), w.text).toBe(true));
+    });
+
+    it('never blinks: no blank of 12 frames or fewer between two captions (there were 83)', () => {
+      const blanks = (of: typeof cues) => of.slice(1).map((c, i) => frameOf(c.startMs) - frameOf(of[i]!.endMs));
+      const blink = (n: number) => n >= 1 && n <= 12;
+      expect(blanks(cues).filter(blink)).toEqual([]);
+      expect(blanks(buildCaptionCues(STORY_ONE_WORDS, 'bold')).filter(blink)).toHaveLength(83);
+    });
+
+    it('is drawn at the look\'s size at least as often as it was, and never much smaller', () => {
+      const small = (of: typeof cues) => of.map((c) => captionLookLayout(LOOK, c.words, 1920, 1080).fit).filter((f) => f < 1);
+      expect(small(cues).length).toBeLessThanOrEqual(small(buildCaptionCues(STORY_ONE_WORDS, 'bold')).length);
+      expect(Math.min(...small(cues))).toBeGreaterThan(0.93);
+    });
+  });
+});
+
+describe('the lines of a caption in a look (captionLookLines, KI-988)', () => {
+  /** The band's width in font sizes on a 16:9 frame. */
+  const BAND = (0.5 * 1920) / (0.086 * 1080);
+  const lines = (text: string) => captionLookLines(LOOK, words(text), BAND).map((l) => l.map((w) => w.text).join(' '));
+
+  it.each([
+    // At a comma, or before a phrase, not after "the" or "a".
+    ['Across town, a stolen helicopter', ['Across town,', 'a stolen helicopter']],
+    ['is heading for a cash depot.', ['is heading', 'for a cash depot.']],
+    ['Three of them, armed,', ['Three of them,', 'armed,']],
+    // Not inside a number where both lines fit another way, even if a word is then left alone on its line.
+    ['off at four forty-three.', ['off at', 'four forty-three.']],
+    ['and sixteen minutes', ['and', 'sixteen minutes']],
+    // No word alone on a line where a split near it is more even.
+    ['at the helicopter base.', ['at the', 'helicopter base.']],
+    ['through the cage locks', ['through the', 'cage locks']],
+    ['Sacks of cash go up', ['Sacks of cash', 'go up']],
+    // At a comma it may stand alone, and where every other split is too wide for the band.
+    ['timeline, what was left', ['timeline,', 'what was left']],
+    ['Twenty-one G4S staff', ['Twenty-one G4S', 'staff']],
+    // "Dr." and initials stay with the name after them; after "a.m." a line may end.
+    ['had asked Dr. Snow about', ['had asked', 'Dr. Snow about']],
+    ['and then J. P. Morgan paid.', ['and then', 'J. P. Morgan paid.']],
+    ['opened at 7:15 a.m. on Monday', ['opened at 7:15 a.m.', 'on Monday']],
+    // Short enough: one line.
+    ['And they waited.', ['And they waited.']],
+    ['Donaudampfschifffahrtsgesellschaft', ['Donaudampfschifffahrtsgesellschaft']],
+  ])('%s', (text, drawn) => {
+    expect(lines(text)).toEqual(drawn);
+  });
+
+  it('story 1: 51 of its captions of three words or more have a line of one word, 68 before that cost anything', () => {
+    const alone = inLook(STORY_ONE_WORDS)
+      .filter((c) => c.words.length > 2)
+      .map((c) => captionLookLines(LOOK, c.words, BAND).map((l) => l.map((w) => w.text)))
+      .filter((ls) => ls.length === 2 && ls.some((l) => l.length === 1));
+    expect(alone).toHaveLength(51);
+    // Those left with a short word alone: every other split is wider than the band, or inside a number.
+    const short = alone.filter((ls) => ls.some((l) => l.length === 1 && l[0]!.length <= 5));
+    expect(short.map((ls) => ls.map((l) => l.join(' ')).join(' / '))).toEqual([
+      'The warning / comes',
+      'Twenty-one G4S / staff',
+      'at / five thirty-eight,',
+      'and / sixteen minutes',
+      'after / the evacuation.',
+      'pilot / had trained.',
+      'Which leaves / those',
+    ]);
+  });
+
+  it('never draws a line wider than the band, and splits a caption that fits no way where it is drawn largest', () => {
+    const wide = (ls: string[]) => Math.max(...ls.map((l) => textWidthEm(l, LOOK.font) + 2 * LOOK.outline));
+    for (const c of inLook(STORY_ONE_WORDS)) {
+      const text = c.words.map((w) => w.text).join(' ');
+      const all = text.split(' ').slice(1).map((_, i) => [text.split(' ').slice(0, i + 1).join(' '), text.split(' ').slice(i + 1).join(' ')]);
+      const drawn = wide(lines(text));
+      // Wider than the band only where every split is, and then as narrow as any of them.
+      if (drawn > BAND) expect(drawn, text).toBeCloseTo(Math.min(wide([text]), ...all.map(wide)), 9);
     }
   });
 });

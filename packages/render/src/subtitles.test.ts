@@ -1,6 +1,8 @@
-import type { RenderCaptionWord } from '@docengine/core';
+import { createHash } from 'node:crypto';
+import { CaptionLook, type RenderCaptionWord } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { buildCaptionCues } from './compositions/captions.ts';
+import { STORY_ONE_MS, STORY_ONE_WORDS } from './compositions/story-one-words.fixture.ts';
 import type { SegmentTiming } from './episode/normalise.ts';
 import { cuesFromWords, episodeChapters, episodeCues, shiftCues, srtTime, toSrt, toVtt, vttTime } from './subtitles.ts';
 
@@ -106,6 +108,38 @@ describe('episode cues', () => {
     const late = episodeCues([{ startMs: 0, durationMs: 1000, words: words('a b c d e f g h i j k l m n o p.') }]);
     expect(Math.max(...late.map((c) => c.endMs))).toBeLessThanOrEqual(1000);
     for (let i = 1; i < late.length; i++) expect(late[i]!.startMs).toBeGreaterThanOrEqual(late[i - 1]!.endMs);
+  });
+});
+
+/** KI-988: the look changes how the captions burned into the picture are cut, never the files beside the video. */
+describe('the cues of a caption look, and the caption files', () => {
+  const LOOK = CaptionLook.parse({
+    font: 'Montserrat ExtraBold',
+    size: 0.086,
+    lineHeight: 1.12,
+    outline: 0.09,
+    shadow: 0.07,
+    colours: { text: '#FFFFFF', spoken: '#FFD700', outline: '#0B0B0E', shadow: '#0B0B0E' },
+    maxLines: 2,
+    lineChars: 17,
+    band: { x0: 0.25, x1: 0.75, baseline: 0.89 },
+  });
+  const part = { startMs: 45_033, durationMs: STORY_ONE_MS, narrationOffsetMs: 400, words: STORY_ONE_WORDS };
+
+  it('the look is passed on to every part: its cues are the renderer\'s, moved to the part\'s place', () => {
+    const cues = episodeCues([part], 'bold', { look: LOOK });
+    const drawn = buildCaptionCues(STORY_ONE_WORDS, 'bold', [], { look: LOOK });
+    expect(cues.map((c) => c.startMs - 45_433)).toEqual(drawn.map((c) => c.startMs));
+    expect(texts(cues)).toEqual(texts(drawn));
+    expect(texts(cues)).not.toEqual(texts(episodeCues([part], 'bold')));
+  });
+
+  it("story 1's SRT and VTT are the files they were (their hashes, taken before the look had a cutter of its own)", () => {
+    const hash = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 16);
+    const cues = episodeCues([part]);
+    expect(cues).toHaveLength(177);
+    expect(hash(toSrt(cues))).toBe('54a3b3520c6cd10e');
+    expect(hash(toVtt(cues))).toBe('d94ca8928159027b');
   });
 });
 

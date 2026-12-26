@@ -534,7 +534,7 @@ describe('"Make one story first" end to end (PILOT-SAFE-1, SW-040), on mocks', (
     expect(await db.job.count({ where: { projectId: p1, type: 'ANIMATION_RENDER' } })).toBe(0);
     const refused = await s.call<EpisodePageView>('GET', `/api/episodes/${ep.id}`);
     expect(refused.openHold).toMatchObject({ code: 'first-refused', sentence: OWNER_HOLD_WORDS.firstRefusedRender });
-    expect(refused.openHold!.choices.map((c) => c.label)).toEqual(['Go on: show me the finished story again']);
+    expect(refused.openHold!.choices.map((c) => c.label)).toEqual(['Keep it as it is: show me the finished story again']);
     expect(refused.progress.now.sentence).not.toBe('Waiting for you: watch story 1');
     expect(refused.firstStory).toMatchObject({ stage: 'MAKING' });
     // The fix made on the story's page: a new render, passed; "Go on" brings the stop back on it.

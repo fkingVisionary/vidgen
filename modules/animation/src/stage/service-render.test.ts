@@ -1,7 +1,7 @@
 import { AnimationRenderJobInput, type AnimationEstimateView } from '@docengine/core';
 import type { Database } from '@docengine/database';
 import { describe, expect, it, vi } from 'vitest';
-import { AnimationService, type AnimationServiceDeps } from './service.ts';
+import { AnimationService, type AnimationServiceDeps, type RenderAsked } from './service.ts';
 
 /**
  * KI-968: a render is asked for only with an input its job can read. One it could not read failed the job as it began,
@@ -14,6 +14,7 @@ const BOARD = '01900000-0000-7000-8000-00000000bbbb';
 /** The service over a project whose storyboard v1 is approved, and what it wrote (the job's input, the render's row). */
 function asked() {
   const written: { input: unknown }[] = [];
+  const done: string[] = [];
   const rows: { id: string }[] = [];
   const project = { id: PROJECT, slug: 'a-story', metadata: {} };
   const tx = {
@@ -23,7 +24,8 @@ function asked() {
   };
   const projects = {
     // As ProjectService.animationRenderJob: what `prepare` gives is written, and nothing is when it throws.
-    animationRenderJob: async (_id: string, _actor: string, _message: string, prepare: (t: unknown) => Promise<{ input: unknown; onQueued: (t: unknown, j: { id: string }) => Promise<void> }>) => {
+    animationRenderJob: async (_id: string, _actor: string, _message: string, prepare: (t: unknown) => Promise<{ input: unknown; onQueued: (t: unknown, j: { id: string }) => Promise<void> }>, before?: (t: unknown) => Promise<void>) => {
+      await before?.(tx);
       const p = await prepare(tx);
       written.push({ input: p.input });
       await p.onQueued(tx, { id: 'job-1' });
@@ -33,8 +35,9 @@ function asked() {
   const service = new AnimationService({ db: { project: { findUnique: async () => project } } as unknown as Database, projects, ceilingUsd: 3, realStage: true } as unknown as AnimationServiceDeps);
   vi.spyOn(service, 'estimate').mockResolvedValue({ version: 1, blocked: null, totalUsd: 0.6 } as AnimationEstimateView);
   vi.spyOn(service, 'get').mockImplementation(async (id) => ({ id }) as never);
-  const render = (fixes?: Record<string, string[]>) => service.render(PROJECT, { storyboardId: BOARD, version: 1, confirm: true, maxCostUsd: 3 }, 'director', fixes ? { fixes } : {});
-  return { written, rows, render };
+  const ask = (opts: RenderAsked) => service.render(PROJECT, { storyboardId: BOARD, version: 1, confirm: true, maxCostUsd: 3 }, 'director', opts);
+  const render = (fixes?: Record<string, string[]>) => ask(fixes ? { fixes } : {});
+  return { written, rows, done, tx, ask, render };
 }
 
 describe('AnimationService.render reads its own job input first (KI-968)', () => {
@@ -59,5 +62,19 @@ describe('AnimationService.render reads its own job input first (KI-968)', () =>
     await expect(s.render(fixes)).rejects.toMatchObject({ name: 'ConflictError' });
     expect(s.written).toEqual([]);
     expect(s.rows).toEqual([]);
+  });
+
+  it('does what goes with a render in its own transaction, before it is checked and once it is queued (KI-984)', async () => {
+    const s = asked();
+    const step = (name: string) => async (t: unknown) => {
+      expect(t).toBe(s.tx);
+      s.done.push(`${name}: ${s.rows.length} rendered`);
+    };
+    await s.ask({ before: step('before'), after: step('after') });
+    expect(s.done).toEqual(['before: 0 rendered', 'after: 1 rendered']);
+    // What has to be given up first cannot be: nothing is asked for.
+    const refused = asked();
+    await expect(refused.ask({ before: async () => Promise.reject(new Error('the episode is finished')), after: step('after') })).rejects.toThrow('the episode is finished');
+    expect([refused.written, refused.rows]).toEqual([[], []]);
   });
 });

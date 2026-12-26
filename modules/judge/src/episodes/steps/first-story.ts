@@ -1,12 +1,12 @@
-import { statusIndex } from '@docengine/core';
+import { RENDER_WORDS_MAX, aimWords, ownerFixes, statusIndex } from '@docengine/core';
 import { APPROVED_WHOLE_BOARD, WHOLE_BOARD } from '@docengine/database';
 import { ConflictError, EVENT } from '@docengine/pipeline';
-import { budgetCheck, renderMaxCostUsd, stepEstimateUsd } from '../../budget.ts';
+import { budgetCheck, stepEstimateUsd } from '../../budget.ts';
 import { episodeBudget } from '../budget.ts';
-import { DIRECTOR_ACTOR, lockEpisode, startRefusal, type Applied, type CandidateSnap, type Decision, type DirectorCtx, type EpisodeSnapshot, type MemberSnap, type ResumeSnap } from '../director-ctx.ts';
-import { fixLines, renderRoom } from '../fix-routes.ts';
-import { EPISODE_RENDER_ACCEPTED, cannotStartHold, resumedFor } from './common.ts';
-import { renderAdvice } from './made.ts';
+import { DIRECTOR_ACTOR, lockEpisode, startRefusal, type Applied, type CandidateSnap, type Decision, type DirectorCtx, type EpisodeSnapshot, type HoldSpec, type MemberSnap, type ResumeSnap } from '../director-ctx.ts';
+import { askForRender } from '../fix-routes.ts';
+import { EPISODE_RENDER_ACCEPTED, FIRST_WATCH_BUDGET, cannotStartHold, resumedFor } from './common.ts';
+import { endedWithout, renderAdvice, scenesOf } from './made.ts';
 import { scriptsMissingHold } from './runtime-actions.ts';
 
 /**
@@ -77,14 +77,10 @@ export interface FirstStoryLoad {
   renderFailed: boolean;
 }
 
-/** Whether a render ended without a video: it failed, or the job making it failed or was cancelled before it began. */
-const endedWithout = (r: { status: string; job: { status: string } | null }): boolean =>
-  r.status === 'FAILED' || (r.status !== 'SUCCEEDED' && (r.job?.status === 'FAILED' || r.job?.status === 'CANCELLED'));
-
 export type FirstStoryAction =
   | { kind: 'FIRST_PASSED'; projectId: string; candidateKey: string; scriptVersion: number }
   | { kind: 'FIRST_REVISE'; projectId: string; candidateKey: string; baseVersion: number; words: string }
-  | { kind: 'FIRST_RENDER_AGAIN'; projectId: string; candidateKey: string; storyboardId: string; storyboardVersion: number; words: string };
+  | { kind: 'FIRST_RENDER_AGAIN'; projectId: string; candidateKey: string; title: string; renderId: string; storyboardId: string; words: string; change: Pick<ResumeSnap, 'id' | 'createdAt'> };
 
 /** Story 1 while the option waits: the one story in the episode (the first by rank, should there be more). */
 function firstLive(live: readonly CandidateSnap[]): CandidateSnap | null {
@@ -154,7 +150,7 @@ async function ownerMovesOn(ctx: DirectorCtx, snap: EpisodeSnapshot): Promise<bo
   return (await ctx.db.channel.findUnique({ where, select: { autonomyLevel: true } }))?.autonomyLevel === 'L0';
 }
 
-const quotedTitle = (c: CandidateSnap) => `${c.key} "${c.title.length > 60 ? `${c.title.slice(0, 59)}…` : c.title}"`;
+const quotedTitle = (c: Pick<CandidateSnap, 'key' | 'title'>) => `${c.key} "${c.title.length > 60 ? `${c.title.slice(0, 59)}…` : c.title}"`;
 
 /** Stop 1's key: story 1 and the Judge's pass on the script read (its script, when a person approved it). */
 export const firstScriptKey = (projectId: string, passId: string) => `${FIRST_SCRIPT}:${projectId}:${passId}`;
@@ -163,6 +159,9 @@ export const firstWatchKey = (projectId: string, judgementId: string) => `${FIRS
 /** The key of the hold that says story 1 could not be rendered again as the owner asked at Stop 2. */
 export const firstWatchRefusedKey = (projectId: string, storyboardId: string) =>
   `first-watch-refused:${projectId}:${storyboardId}`;
+
+/** The key of the hold that asks for what story 1's share is short of for the render of that answer (KI-984). */
+export const firstWatchBudgetKey = (projectId: string, changeId: string) => `${FIRST_WATCH_BUDGET}${projectId}:${changeId}`;
 
 /** Story 1 and the pass (or, approved by a person, the script) a Stop 1 key is about (null: another key). */
 export function firstScriptOfKey(key: string): { projectId: string; passId: string } | null {
@@ -239,8 +238,8 @@ export function firstWatchAnswered(snap: Pick<EpisodeSnapshot, 'members' | 'esca
 
 /**
  * What came of the owner's newest "Fix this" on story 1's finished render: nothing yet (ASK for the render again), a
- * new render (RENDERING), or nothing at all, because that render FAILED or could not be started (REFUSED, once its
- * owner went on from the hold that said so).
+ * new render (RENDERING), or nothing at all, because that render FAILED or was not started (REFUSED: its owner went on
+ * from the hold that said it cannot be, or, KI-984, kept the video as it is where the hold asked for more for it).
  *
  * KI-968: the last two were read as the first two. A render that failed counted as one being made, so the episode
  * waited for it for ever; a refused one was asked for again at every "Go on", and refused again. The finished render
@@ -249,12 +248,13 @@ export function firstWatchAnswered(snap: Pick<EpisodeSnapshot, 'members' | 'esca
 export function fixOutcome(
   snap: Pick<EpisodeSnapshot, 'resumes'>,
   x: Pick<FirstStoryLoad, 'projectId' | 'renderedAt' | 'renderFailed'> & { storyboardId: string },
-  change: Pick<ResumeSnap, 'createdAt'>,
+  change: Pick<ResumeSnap, 'id' | 'createdAt'>,
 ): 'ASK' | 'RENDERING' | 'FAILED' | 'REFUSED' {
   const since = (at: Date | null | undefined) => !!at && at.getTime() > change.createdAt.getTime();
   if (since(x.renderedAt)) return x.renderFailed ? 'FAILED' : 'RENDERING';
   const wentOn = resumedFor(snap, firstWatchRefusedKey(x.projectId, x.storyboardId), 'CONTINUE');
-  return since(wentOn?.createdAt) ? 'REFUSED' : 'ASK';
+  const kept = resumedFor(snap, firstWatchBudgetKey(x.projectId, change.id), 'ACCEPT');
+  return since(wentOn?.createdAt) || kept ? 'REFUSED' : 'ASK';
 }
 
 /** What Stop 2 says of a fix that came to nothing, before its owner is asked about the same render again. */
@@ -313,7 +313,7 @@ export function decideFirstStory(snap: EpisodeSnapshot, live: readonly Candidate
   if (change && fix === 'ASK') {
     return {
       kind: 'act',
-      action: { kind: 'FIRST_RENDER_AGAIN', projectId: m.projectId, candidateKey: c.key, storyboardId: x.render.storyboardId, storyboardVersion: x.render.storyboardVersion, words: change.note ?? '' },
+      action: { kind: 'FIRST_RENDER_AGAIN', projectId: m.projectId, candidateKey: c.key, title: c.title, renderId: x.render.id, storyboardId: x.render.storyboardId, words: change.note ?? '', change: { id: change.id, createdAt: change.createdAt } },
       why: `the owner asked for a fix to story 1 ${story}`,
     };
   }
@@ -324,7 +324,9 @@ export function decideFirstStory(snap: EpisodeSnapshot, live: readonly Candidate
   }
   // KI-968: under the same key, so the owner's next "Fix this" is a new one, and "Make the rest" keeps this render.
   const unmade = fix === 'FAILED' || fix === 'REFUSED' ? FIX_CAME_TO_NOTHING[fix] : null;
-  const advice = x.render.advice;
+  const { advice } = x.render;
+  // PHONE-5: what it was made without, as the snapshot reads it of the story's newest finished render (this one).
+  const said = [m.missing, unmade].filter(Boolean).join(' ');
   return {
     kind: 'hold',
     hold: {
@@ -332,8 +334,8 @@ export function decideFirstStory(snap: EpisodeSnapshot, live: readonly Candidate
       code: 'first-watch',
       key,
       message: advice
-        ? `Story ${story} is finished: watch it before the other stories are made. ${unmade ? `${unmade} ` : ''}"Make the rest" keeps this render as story 1. The Judge only advised on it (${advice.verdict}): ${advice.summary}`.slice(0, 1900)
-        : `Story ${story} is finished and passed the Judge: watch it before the other stories are made${unmade ? `. ${unmade}` : ''}`,
+        ? `Story ${story} is finished: watch it before the other stories are made. ${said ? `${said} ` : ''}"Make the rest" keeps this render as story 1. The Judge only advised on it (${advice.verdict}): ${advice.summary}`.slice(0, 1900)
+        : `Story ${story} is finished and passed the Judge: watch it before the other stories are made${said ? `. ${said}` : ''}`,
       choices: [
         { action: 'CONTINUE', label: 'Make the rest: start the other stories' },
         { action: 'CHANGE', label: 'Fix this: render it again as I say' },
@@ -344,7 +346,7 @@ export function decideFirstStory(snap: EpisodeSnapshot, live: readonly Candidate
 
 /** The owner's words as a script brief (ReviseScriptInput's brief: at least a sentence). */
 export const ownerScriptBrief = (words: string) =>
-  `The owner read this script before it was voiced and asked for this change, in their words: "${words.trim().slice(0, 1500)}". Rewrite the script so it does what they asked. Keep every claim backed by the research, and keep the hook and the payoff.`;
+  `The owner read this script before it was voiced and asked for this change, in their words: "${words.trim().slice(0, RENDER_WORDS_MAX)}". Rewrite the script so it does what they asked. Keep every claim backed by the research, and keep the hook and the payoff.`;
 
 async function applyRevise(ctx: DirectorCtx, snap: EpisodeSnapshot, a: Extract<FirstStoryAction, { kind: 'FIRST_REVISE' }>): Promise<Applied> {
   const scripts = ctx.deps.scripts;
@@ -376,64 +378,41 @@ async function applyRevise(ctx: DirectorCtx, snap: EpisodeSnapshot, a: Extract<F
 }
 
 async function applyRenderAgain(ctx: DirectorCtx, snap: EpisodeSnapshot, a: Extract<FirstStoryAction, { kind: 'FIRST_RENDER_AGAIN' }>): Promise<Applied> {
-  const fixes = ctx.deps.fixes;
-  if (!fixes) return { hold: scriptsMissingHold(`render ${a.candidateKey} again as the owner asked`) };
-  const storyboard = { id: a.storyboardId, version: a.storyboardVersion };
-  const key = firstWatchRefusedKey(a.projectId, a.storyboardId);
-  const held = (why: string): Applied => ({
-    hold: {
-      kind: 'config',
-      code: 'first-refused',
-      key,
-      message:
-        `Story ${a.candidateKey} cannot be rendered again from here: ${why}. Fix it on the story's storyboard page and ` +
-        'render it again there, or go on: the finished story comes back to you as it is',
-      choices: [{ action: 'CONTINUE', label: 'Go on: show me the finished story again' }],
-    },
+  if (!ctx.deps.fixes) return { hold: scriptsMissingHold(`render ${a.candidateKey} again as the owner asked`) };
+  const back = 'Keep it as it is: show me the finished story again';
+  const cannot = (why: string): HoldSpec => ({
+    kind: 'config',
+    code: 'first-refused',
+    key: firstWatchRefusedKey(a.projectId, a.storyboardId),
+    message:
+      `Story ${a.candidateKey} cannot be rendered again from here: ${why}. Fix it on the story's storyboard page and ` +
+      'render it again there, or go on: the finished story comes back to you as it is',
+    choices: [{ action: 'CONTINUE', label: back }],
   });
   // The owner asked for this once: where it cannot be done (its storyboard cannot be priced or read, the renderer
   // refuses it), they are told so in the hold above, never left with a Director that fails on every look.
   try {
-    return await renderAgainNow(ctx, snap, a, storyboard, held, fixes);
+    const story = `Story ${quotedTitle({ key: a.candidateKey, title: a.title })}`;
+    // KI-984: a story past its share is asked for the render's price, on a hold of its own. It was refused here.
+    const ask = {
+      projectId: a.projectId,
+      story,
+      // KI-968: the whole note, in lines the render job can read; each time and scene it names with its key (PAGES-4).
+      fixes: ownerFixes(aimWords(a.words, await scenesOf(ctx.db, a.renderId)).words),
+      what: 'its render again as its owner asked',
+      key: firstWatchRefusedKey(a.projectId, a.storyboardId),
+      budgetKey: firstWatchBudgetKey(a.projectId, a.change.id),
+      askedAt: a.change.createdAt,
+      keep: { action: 'ACCEPT' as const, label: back },
+      cannot,
+    };
+    const done = await askForRender(ctx, snap, ask, lockEpisode);
+    if (done === 'did') ctx.logger.info({ episodeId: snap.episode.id, candidateKey: a.candidateKey, projectId: a.projectId }, 'the Director asked for story 1 to be rendered again as the owner said');
+    return done;
   } catch (err) {
     ctx.logger.warn({ err, episodeId: snap.episode.id, candidateKey: a.candidateKey, projectId: a.projectId }, "story 1 cannot be rendered again as the owner asked");
-    return held(err instanceof Error ? err.message.replace(/\.$/, '') : String(err));
+    return { hold: cannot(err instanceof Error ? err.message.replace(/\.$/, '') : String(err)) };
   }
-}
-
-/**
- * The owner's words on story 1 as the fixes its render again reads, for every scene. KI-968: the whole note, in lines
- * the render job can read. It was one line, and a note over 460 characters made the job fail as it began, every time.
- */
-export const ownerFixes = (words: string): Record<string, string[]> => ({
-  '*': fixLines([words], 'The owner watched this story and asked: '),
-});
-
-async function renderAgainNow(
-  ctx: DirectorCtx,
-  snap: EpisodeSnapshot,
-  a: Extract<FirstStoryAction, { kind: 'FIRST_RENDER_AGAIN' }>,
-  storyboard: { id: string; version: number },
-  held: (why: string) => Applied,
-  fixes: NonNullable<DirectorCtx['deps']['fixes']>,
-): Promise<Applied> {
-  return ctx.db.$transaction(
-    async (tx): Promise<Applied> => {
-      const [turn] = await tx.$queryRaw<{ free: boolean }[]>`SELECT pg_try_advisory_xact_lock(hashtextextended(${`episode-render:${ctx.episodeId}`}, 0)) AS free`;
-      if (!turn?.free) return { wait: `${a.candidateKey} waits its turn to render again` };
-      const running = await tx.job.findFirst({ where: { type: 'ANIMATION_RENDER', status: { in: ['QUEUED', 'RUNNING'] }, project: { episodeId: ctx.episodeId, kind: 'EPISODE_STORY' } }, select: { id: true } });
-      if (running) return { wait: `${a.candidateKey} waits its turn to render again (a render is running)` };
-      const room = await renderRoom(tx, ctx, snap, a.projectId, storyboard);
-      if (room.blocked) return held(room.blocked);
-      if (room.totalUsd === null) return held('its storyboard cannot be priced');
-      const allowed = Math.min(room.ceilingUsd, room.remainingUsd);
-      if (room.totalUsd > allowed) return held(`the render (about $${room.totalUsd.toFixed(2)}) is over what the story may spend on it ($${allowed.toFixed(2)})`);
-      await fixes.animation.render(a.projectId, { storyboardId: storyboard.id, version: storyboard.version, confirm: true, maxCostUsd: renderMaxCostUsd(allowed, room.totalUsd) }, DIRECTOR_ACTOR, { fixes: ownerFixes(a.words) });
-      ctx.logger.info({ episodeId: snap.episode.id, candidateKey: a.candidateKey, projectId: a.projectId }, 'the Director asked for story 1 to be rendered again as the owner said');
-      return 'did';
-    },
-    { maxWait: 20_000, timeout: 60_000 },
-  );
 }
 
 /**

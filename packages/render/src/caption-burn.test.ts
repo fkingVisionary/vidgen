@@ -169,6 +169,18 @@ describe('the ASS file (captionLookAss)', () => {
     expect(() => burnCaptionsArgs('/w/v.ts', '/w/c.ass', '/f', '/w/o.ts', uhd, { maxrateKbps: 0 })).toThrow(/positive/);
   });
 
+  it('KI-988: a copy made beside other work decodes and encodes with a few threads, and is otherwise the same burn', () => {
+    const plain = burnCaptionsArgs('/w/s.mp4', '/w/c.ass', '/f', '/w/p.mp4', TARGET_STREAM.video, { audio: true, crf: 23, maxrateKbps: 8_000 });
+    const few = burnCaptionsArgs('/w/s.mp4', '/w/c.ass', '/f', '/w/p.mp4', TARGET_STREAM.video, { audio: true, crf: 23, maxrateKbps: 8_000, threads: 4 });
+    expect(plain).not.toContain('-threads');
+    // Once before the input (its decoder), once among the output's options (its encoder).
+    const at = few.flatMap((a, i) => (a === '-threads' ? [i] : []));
+    expect(at.map((i) => few[i + 1])).toEqual(['4', '4']);
+    expect(at[0]).toBeLessThan(few.indexOf('-i'));
+    expect(at[1]).toBeGreaterThan(few.indexOf('libx264'));
+    expect(few.filter((_, i) => !at.includes(i) && !at.includes(i - 1))).toEqual(plain);
+  });
+
   it('SW-055: a 2160p master without burned captions is upscaled alone (scalePictureArgs), encoded as a burn is', () => {
     const uhd = { ...TARGET_STREAM.video, width: 3840, height: 2160 };
     const args = scalePictureArgs('/w/video.ts', '/w/scaled.ts', uhd, { crf: 20, maxrateKbps: 12_000 });

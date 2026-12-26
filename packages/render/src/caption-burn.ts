@@ -34,9 +34,10 @@ export const CAPTION_ASS_FONT: Record<CaptionLook['font'], string> = { 'Montserr
  * Bumped whenever the ASS this module writes for the same cues and look changes, or the way the cues are cut from the
  * narration's words does: part of what a burn is keyed on, so a picture burned under the older rules is not taken for
  * the same burn. `.2`: a caption no longer ends at an abbreviation's full stop ("Dr.", "U.S.", an initial, "No. 5"),
- * so the same words break at other places than they did (sentenceEndMarks, KI-916).
+ * so the same words break at other places than they did (sentenceEndMarks, KI-916). `.3`: a look's captions and lines
+ * break where they read well, and one stays until the next over a short blank (bestCuts, captionLookLines, KI-988).
  */
-export const CAPTION_BURN_VERSION = 'caption-burn.2';
+export const CAPTION_BURN_VERSION = 'caption-burn.3';
 
 const pad = (n: number, w = 2) => String(n).padStart(w, '0');
 
@@ -125,12 +126,14 @@ const filterPath = (p: string) => {
  * How a picture is encoded at a size other than its input's (SW-055: a 2160p master from 1080p segments): `scale`
  * upscales it to the target's size with lanczos before anything is drawn on it (so the captions are drawn at the
  * master's size, never upscaled); `crf` is x264's quality (default 18); `maxrateKbps` caps the bitrate (x264's VBV,
- * a buffer of two seconds of it), so a long master stays under a size its single upload can take.
+ * a buffer of two seconds of it), so a long master stays under a size its single upload can take. `threads` (KI-988):
+ * the most threads FFmpeg decodes and encodes with, for a copy made beside other work; without it, as many as it likes.
  */
 export interface PictureEncodeOptions {
   scale?: boolean;
   crf?: number;
   maxrateKbps?: number;
+  threads?: number;
 }
 
 /** The filter that brings a picture to the target's size (lanczos), where it is upscaled: empty otherwise. */
@@ -144,11 +147,15 @@ const rateCap = (o: PictureEncodeOptions): string[] => {
   return ['-maxrate', `${k}k`, '-bufsize', `${2 * k}k`];
 };
 
+/** The most threads, for the input's decoder or the output's encoder; none of it without a limit. */
+const threadLimit = (o: PictureEncodeOptions): string[] =>
+  o.threads === undefined ? [] : ['-threads', String(o.threads)];
+
 /**
  * FFmpeg's arguments to burn an ASS file over a video's picture: the timestamps from 0 (an MPEG-TS starts later),
  * libass with the look's fonts, re-encoded to the target stream as normalisation re-encodes (x264 medium, CRF 18,
  * High, yuv420p, BT.709, CFR), no sound (`audio`: the input's first sound stream copied, for a preview); `out` an
- * MPEG-TS (.ts) or an MP4. `scale`, `crf`, `maxrateKbps`: PictureEncodeOptions (without them, as it always was).
+ * MPEG-TS (.ts) or an MP4. `scale`, `crf`, `maxrateKbps`, `threads`: PictureEncodeOptions (without them, as it was).
  */
 export const burnCaptionsArgs = (input: string, ass: string, fontsDir: string, out: string, target: VideoTarget = TARGET_STREAM.video, o: { audio?: boolean } & PictureEncodeOptions = {}): string[] =>
   pictureEncodeArgs(input, out, target, `setpts=PTS-STARTPTS,${scaleFilter(target, o)}subtitles=filename=${filterPath(ass)}:fontsdir=${filterPath(fontsDir)}`, o);
@@ -173,6 +180,7 @@ const pictureEncodeArgs = (input: string, out: string, target: VideoTarget, filt
   '-v',
   'error',
   '-y',
+  ...threadLimit(o),
   '-i',
   input,
   '-map',
@@ -187,6 +195,7 @@ const pictureEncodeArgs = (input: string, out: string, target: VideoTarget, filt
   '-crf',
   String(o.crf ?? 18),
   ...rateCap(o),
+  ...threadLimit(o),
   '-profile:v',
   target.profile.toLowerCase(),
   '-pix_fmt',
@@ -229,7 +238,7 @@ export async function burnCaptions(a: { input: string; out: string; cues: readon
   await mkdir(dirname(ass), { recursive: true });
   await writeFile(ass, text);
   const t0 = Date.now();
-  const encode: PictureEncodeOptions = { ...(a.scale ? { scale: true } : {}), ...(a.crf !== undefined ? { crf: a.crf } : {}), ...(a.maxrateKbps !== undefined ? { maxrateKbps: a.maxrateKbps } : {}) };
+  const encode: PictureEncodeOptions = { ...(a.scale ? { scale: true } : {}), ...(a.crf !== undefined ? { crf: a.crf } : {}), ...(a.maxrateKbps !== undefined ? { maxrateKbps: a.maxrateKbps } : {}), ...(a.threads !== undefined ? { threads: a.threads } : {}) };
   await run(ffmpegBin(), burnCaptionsArgs(a.input, ass, a.fontsDir ?? captionFontsDir(), a.out, target, { audio: a.audio === true, ...encode }), a.signal, undefined, 'Burning in the captions');
   return { ass, events: text.split('\n').filter((l) => l.startsWith('Dialogue:')).length, ms: Date.now() - t0 };
 }

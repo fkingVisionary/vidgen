@@ -15,6 +15,7 @@ import {
 import { usdToMicros } from '../cost.ts';
 import { ChannelFormat, CommissioningProfile, type FormatKey, type MinuteRange } from './channel-profile.ts';
 import { JudgeScore, type Rubric } from './judge.ts';
+import { RENDER_WORDS_MAX } from './render-words.ts';
 import { IdeaRisk, type IdeaBand, type VideoPackageView } from './studio.ts';
 
 /**
@@ -202,7 +203,10 @@ export function holdSentenceOf(reason: string): string {
  * CHANGE answers the stops of "Make one story first" (PILOT-SAFE-1, SW-040) with the owner's words (`note`, required):
  * at the first ("Read story 1's script") story 1's script is revised with them as the brief, at the second ("Watch
  * story 1") story 1 is rendered again with them as its fixes; the stop comes back once the Judge passes the change.
- * CONTINUE at those stops is "Looks good" and "Make the rest".
+ * CONTINUE at those stops is "Looks good" and "Make the rest". On the hold of any other story's finished render
+ * (render-escalated, KI-984) CHANGE has that story rendered again with the words as its fixes, in the episode's render
+ * turn and within the story's share, or asks once for what it is short of; a new render that comes to nothing brings
+ * the finished one back to be kept.
  */
 export const EPISODE_RESUME_ACTIONS = ['CONTINUE', 'REPITCH', 'PROCEED', 'REPLACE', 'KEEP_LOOKING', 'DROP', 'SWAP', 'REOPEN', 'ACCEPT', 'GRANT', 'CHANGE'] as const;
 export type EpisodeResumeAction = (typeof EPISODE_RESUME_ACTIONS)[number];
@@ -221,6 +225,8 @@ export const EpisodeHoldChoice = z.strictObject({
   candidateKey: CandidateKey.optional(),
   /** KEEP_LOOKING, DROP, SWAP: the story the owner named that the choice is about. */
   named: NamedNumber.optional(),
+  /** CHANGE (KI-984): the words its box starts with, the owner's own whose render came to nothing. */
+  note: Text(RENDER_WORDS_MAX).optional(),
 });
 export type EpisodeHoldChoice = z.infer<typeof EpisodeHoldChoice>;
 
@@ -252,7 +258,7 @@ export const EpisodeResumeInput = z
     candidateKey: CandidateKey.optional(),
     /** KEEP_LOOKING, DROP, SWAP: the story the owner named that the choice is about (its number, 1 = the first). */
     named: NamedNumber.optional(),
-    note: z.string().trim().max(1000).optional(),
+    note: z.string().trim().max(RENDER_WORDS_MAX).optional(),
   })
   .superRefine((d, ctx) => {
     const aboutNamed = (NAMED_RESUME_ACTIONS as readonly string[]).includes(d.action);
@@ -1223,8 +1229,18 @@ export interface EpisodeFirstStoryView {
   /**
    * The finished story (the second stop): its video, with captions from the narration it was timed on. `soundNote`
    * (KI-935): what to say under it when it was made without sound effects it was planned with (soundNoteOf).
+   * `missingNote` (KI-984): the same for drawings it was made without (missingSentence). `fullUrl` (KI-988): the
+   * full-quality video, where `url` is a lighter copy of it to watch.
    */
-  video: { url: string; seconds: number | null; captions: { timelineUrl: string; narrationOffsetMs: number } | null; mock: boolean; soundNote?: string | null } | null;
+  video: {
+    url: string;
+    fullUrl?: string | null;
+    seconds: number | null;
+    captions: { timelineUrl: string; narrationOffsetMs: number } | null;
+    mock: boolean;
+    soundNote?: string | null;
+    missingNote?: string | null;
+  } | null;
   /** The owner's notes on the first story, oldest first. */
   notes: FirstStoryNoteView[];
   /** The stop's choices, labelled (empty: no stop waits). */
@@ -1430,6 +1446,11 @@ export interface EpisodeOpenHoldView {
    * "watch it, then keep it" is one tap away; null or absent: the hold names no story's render.
    */
   storyHref?: string | null;
+  /**
+   * KI-984: the story's project on such a hold: "Fix this" there reads what its render again costs before it is sent
+   * (RenderAgainView). Null or absent as for storyHref.
+   */
+  storyProjectId?: string | null;
 }
 
 /** What the owner's ask for more stories did (EpisodeService.suggestMore): accepted, and the Director finds them. */

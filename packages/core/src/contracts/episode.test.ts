@@ -38,6 +38,7 @@ import {
   scaledEpisodeCapUsd,
   scaledRuntimeWindow,
 } from './episode.ts';
+import { RENDER_WORDS_MAX } from './render-words.ts';
 
 const SAY_WHAT = NewChannelProfile.parse(SAY_WHAT_PROFILE_V1);
 const ANTHOLOGY = formatOf(SAY_WHAT, null);
@@ -528,6 +529,9 @@ describe('"Make one story first" (PILOT-SAFE-1, SW-040)', () => {
     for (const bad of [{ action: 'CHANGE' }, { action: 'CHANGE', note: '  ' }, { action: 'CHANGE', note: 'no' }, { action: 'CHANGE', note: 'Shorter', candidateKey: 'K1' }]) {
       expect(EpisodeResumeInput.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
     }
+    // KI-984: as long a note as every form that takes one lets the owner write.
+    expect(EpisodeResumeInput.parse({ action: 'CHANGE', note: 'x'.repeat(RENDER_WORDS_MAX) }).note).toHaveLength(RENDER_WORDS_MAX);
+    expect(EpisodeResumeInput.safeParse({ action: 'CHANGE', note: 'x'.repeat(RENDER_WORDS_MAX + 1) }).success).toBe(false);
     expect(holdKindOf('first-script: Story K1 "X"\'s script v1 passed the Judge')).toBe('first-script');
     expect(holdKindOf('first-watch: Story K1 "X" is finished')).toBe('first-watch');
   });

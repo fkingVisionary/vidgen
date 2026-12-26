@@ -1,4 +1,4 @@
-import { AnimationRenderJobInput, OWNER_HOLD_WORDS, ownerHold } from '@docengine/core';
+import { AnimationRenderJobInput, OWNER_HOLD_WORDS, ownerFixes, ownerHold } from '@docengine/core';
 import { WHOLE_BOARD } from '@docengine/database';
 import { describe, expect, it } from 'vitest';
 import { candidateSnap, memberSnap, snapshotOf } from '../../../../test/fixtures/episode-director.ts';
@@ -6,7 +6,7 @@ import { episodeCard, type AttentionEpisode } from '../attention.ts';
 import { memberHold } from '../autopilot.ts';
 import type { DirectorCtx, EpisodeSnapshot, ResumeSnap } from './director-ctx.ts';
 import { decideCommissioning } from './steps/commissioning.ts';
-import { decideFirstStory, firstScriptKey, firstStoryPending, firstStoryReplacement, firstWatchKey, firstWatchRefusedKey, loadFirstStory, ownerFixes, ownerScriptBrief, storiesTargetNow, type FirstStoryLoad } from './steps/first-story.ts';
+import { decideFirstStory, firstScriptKey, firstStoryPending, firstStoryReplacement, firstWatchKey, firstWatchRefusedKey, loadFirstStory, ownerScriptBrief, storiesTargetNow, type FirstStoryLoad } from './steps/first-story.ts';
 import { decideScripting } from './steps/scripting.ts';
 
 /**

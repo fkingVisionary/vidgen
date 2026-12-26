@@ -10,7 +10,7 @@ import {
   type ProjectDetailView,
   type ProjectStatus,
 } from '@docengine/core';
-import { approvedVersion, renderJobs, renderState } from './animation-plan.ts';
+import { approvedVersion, renderJobs, renderRetry, renderState } from './animation-plan.ts';
 import { withLocal } from './format.ts';
 import { stageSaid } from './judge-plan.ts';
 
@@ -177,9 +177,13 @@ function stepsOf(p: Project, realStages: readonly string[], render: RenderHint |
     plan: (text: string, run?: number) => todo(text, 'Plan the storyboard', `${base}/storyboard${run ? `?run=${run}` : ''}#${ANCHORS.plan}`),
     review: (v: number) => todo(`Review storyboard v${v} and approve it.`, `Review storyboard v${v}`, `${base}/storyboard?v=${v}#${ANCHORS.decision}`),
   };
-  // The page opens the failed render: the button lands on why it failed, not on the form for a new paid render.
+  // The page opens the failed render: the button lands on why it failed and on its Retry, which goes on from what is
+  // paid for (KI-984), not on the form for a new paid render. One that could not start has no Retry (renderRetry).
   const renderFailed = () => {
-    const text = 'Rendering the animated video failed: see why on the Animation page and render it again.';
+    const then = renderRetry(renderJobs(p)[0]?.error)
+      ? 'The Animation page says why. Retry there goes on from what is paid for.'
+      : 'See why on the Animation page, and render it again there.';
+    const text = `Rendering the animated video failed. ${then}`;
     return todo(text, 'Open the Animation page', `${base}/animation#${ANCHORS.open}`);
   };
   /**

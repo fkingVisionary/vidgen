@@ -1,11 +1,22 @@
 import { EPISODE_PROGRESS_WORDS, clock, type EpisodeChannelNoteView, type EpisodeCutView, type EpisodeNeedView, type EpisodeNowView, type EpisodePageView, type EpisodeProgressView, type EpisodeStoryProgressView, type JourneyTone, type LaneStepState } from '@docengine/core';
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { episodeMediaApi } from '../../api.ts';
-import { PROGRESS_PAGE_WORDS as P, budgetHoldHint, captionsVtt, expectedWords, orderWidths, runtimeScale } from '../../episode-plan.ts';
+import {
+  PROGRESS_PAGE_WORDS as P,
+  budgetHoldHint,
+  captionsVtt,
+  expectedWords,
+  keptVideo,
+  orderWidths,
+  renderFileOf,
+  runtimeScale,
+  type PlayedVideo,
+  type StartedVideo,
+} from '../../episode-plan.ts';
 import { usd } from '../../making-plan.ts';
-import { VideoPlayer, type VideoCaptions } from '../player.tsx';
+import { VideoPlayer } from '../player.tsx';
 import { AboutLocal } from '../progress.tsx';
 import { Details, OpenHoldCard } from './sheet.tsx';
 
@@ -193,25 +204,85 @@ function Thumb({ url }: { url: string | null }) {
 }
 
 /** A WebVTT text as a URL a <track> can read, for as long as the player is on screen. */
-export function useVttUrl(vtt: string | null): string | null {
+function useVttUrl(vtt: string | null): string | null {
   const url = useMemo(() => (vtt ? URL.createObjectURL(new Blob([vtt], { type: 'text/vtt' })) : null), [vtt]);
   useEffect(() => () => (url ? URL.revokeObjectURL(url) : undefined), [url]);
   return url;
 }
 
-/** A story's finished animation, with captions from the narration it was timed on. */
+/**
+ * A story's finished video in a player: with captions laid over it from the narration it was timed on (none where they
+ * are burned in), and, under a lighter copy, the way to the full one (KI-988). Once started, it goes on with what it
+ * plays while the page is read again (keptVideo). `said`: what to say of the video, given whether it has no captions.
+ */
+export function StoryPlayer({
+  video,
+  said,
+  ...rest
+}: { video: PlayedVideo; said?: (noCaptions: boolean) => ReactNode } & Omit<
+  ComponentProps<typeof VideoPlayer>,
+  'src' | 'captions'
+>) {
+  const [started, setStarted] = useState<StartedVideo | null>(null);
+  const kept = keptVideo(started, video);
+  const { url, fullUrl, captions } = kept?.video ?? video;
+  const timeline = useQuery({
+    queryKey: ['narration-timeline', captions?.timelineUrl],
+    queryFn: () => episodeMediaApi.timeline(captions!.timelineUrl),
+    enabled: !!captions,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+  const offsetMs = captions?.narrationOffsetMs ?? 0;
+  const words = timeline.data?.timeline;
+  const vtt = useMemo(() => (words ? captionsVtt(words, offsetMs) : null), [words, offsetMs]);
+  const track = useVttUrl(vtt);
+  // A new caption track needs a new player, except in one that is playing: there it is added as it comes.
+  const key = kept?.key ?? track ?? 'none';
+  const start = () => setStarted((s) => keptVideo(s, video) ?? { of: renderFileOf(video), video, key });
+  return (
+    <>
+      <VideoPlayer
+        {...rest}
+        key={key}
+        src={url}
+        captions={track ? { url: track } : null}
+        onPlay={start}
+        onSeeking={start}
+      />
+      {fullUrl && (
+        <p className="text-xs break-words text-stone-600" data-lighter-copy>
+          {P.lighterCopy}{' '}
+          <a
+            href={fullUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex min-h-11 items-center font-medium text-stone-800 underline"
+            data-full-video
+          >
+            {P.fullVideo}
+          </a>
+        </p>
+      )}
+      {said?.(timeline.isSuccess && !vtt)}
+    </>
+  );
+}
+
+/** A story's finished animation in its lane. */
 function StoryVideo({ video }: { video: NonNullable<EpisodeStoryProgressView['video']> }) {
-  const timeline = useQuery({ queryKey: ['narration-timeline', video.captions?.timelineUrl], queryFn: () => episodeMediaApi.timeline(video.captions!.timelineUrl), enabled: !!video.captions, staleTime: Number.POSITIVE_INFINITY });
-  const vtt = useMemo(() => (timeline.data ? captionsVtt(timeline.data.timeline, video.captions?.narrationOffsetMs ?? 0) : null), [timeline.data, video.captions?.narrationOffsetMs]);
-  const url = useVttUrl(vtt);
-  const captions: VideoCaptions | null = url ? { url } : null;
   return (
     <div className="mt-2 space-y-1">
-      <VideoPlayer key={url ?? 'none'} src={video.url} captions={captions} className="aspect-video w-full rounded-md bg-black" data-story-video />
-      <p className="text-xs text-stone-600">
-        {video.inEpisode ? P.inEpisode : P.notYetChecked}
-        {timeline.isSuccess && !vtt ? ` · ${P.noCaptions}` : ''}
-      </p>
+      <StoryPlayer
+        video={video}
+        className="aspect-video w-full rounded-md bg-black"
+        data-story-video
+        said={(noCaptions) => (
+          <p className="text-xs text-stone-600">
+            {video.inEpisode ? P.inEpisode : P.notYetChecked}
+            {noCaptions ? ` · ${P.noCaptions}` : ''}
+          </p>
+        )}
+      />
       {video.soundNote && (
         <p className="text-xs text-amber-800" data-sound-note>
           {video.soundNote}

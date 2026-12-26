@@ -76,7 +76,6 @@ import type {
   VisualSelectionInput,
   AddGuideRuleInput,
   AnimationEstimateView,
-  AnimationRenderRequest,
   AnimationRenderSummaryView,
   AnimationRenderView,
   CastAssetStatus,
@@ -94,6 +93,8 @@ import type {
   AutonomyLevel,
   JudgePanelView,
   JudgementView,
+  RenderAgainRequest,
+  RenderAgainView,
   SetChannelAutonomyInput,
   ScriptStyleKey,
   EraPolicy,
@@ -443,7 +444,10 @@ export const api = {
   animationEstimate: (id: string, storyboardId?: string) => request<AnimationEstimateView>('GET', `/api/projects/${encodeURIComponent(id)}/animation/estimate${storyboardId ? `?storyboardId=${storyboardId}` : ''}`),
   /** Render an approved version (a paid side job, confirmed with the estimate shown and the most it may spend). */
   chooseLook: (id: string, look: 'MODERN' | 'PERIOD' | null) => request<{ projectId: string; look: 'MODERN' | 'PERIOD' | null }>('PUT', `/api/projects/${id}/animation/look`, { look }),
-  startRender: (id: string, input: AnimationRenderRequest) => request<{ render: AnimationRenderView; job: JobView }>('POST', `/api/projects/${id}/animation/renders`, input),
+  startRender: (id: string, input: RenderAgainRequest) => request<{ render: AnimationRenderView; job: JobView }>('POST', `/api/projects/${id}/animation/renders`, input),
+  /** KI-984: what a "Fix this" says before it is sent (`renderId`: about that finished video, not the newest). It reads only. */
+  renderAgain: (id: string, renderId?: string) =>
+    request<RenderAgainView>('GET', `/api/projects/${encodeURIComponent(id)}/animation/again${renderId ? `?render=${encodeURIComponent(renderId)}` : ''}`),
   /** The project's newest renders, each without its report: `render` reads the one that is shown. */
   renders: (id: string) => request<AnimationRenderSummaryView[]>('GET', `/api/projects/${encodeURIComponent(id)}/animation/renders`),
   render: (renderId: string) => request<AnimationRenderView>('GET', `/api/animation/renders/${encodeURIComponent(renderId)}`),

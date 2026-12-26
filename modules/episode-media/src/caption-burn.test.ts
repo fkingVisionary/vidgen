@@ -1,6 +1,7 @@
 import { SAY_WHAT_CAPTION_LOOK } from '@docengine/channel';
 import { describe, expect, it } from 'vitest';
 import { burnKeyOf, burnSkipRoles, burnedParts, captionBurnKey } from './caption-burn.ts';
+import { PREVIEW_ENCODE, storyPreviewKey } from './story-preview.ts';
 
 /** The episode's burned-in captions (SW-041): what a cut burns, and what a donor cut must have burned to lend its master. */
 
@@ -15,6 +16,17 @@ describe("an episode's caption burn", () => {
     expect(burnKeyOf({ captionBurn: null })).toBeNull();
     expect(burnKeyOf({ segments: [] })).toBeNull();
     expect(burnKeyOf(null)).toBeNull();
+  });
+
+  it("a story's preview is keyed on its look and its encoder's settings, and is no cut's burn (KI-988)", () => {
+    const key = storyPreviewKey(SAY_WHAT_CAPTION_LOOK);
+    expect(storyPreviewKey({ ...SAY_WHAT_CAPTION_LOOK }, { ...PREVIEW_ENCODE })).toBe(key);
+    // As a cut's copy to watch is made: a preview made another way is made again.
+    expect(PREVIEW_ENCODE).toEqual({ crf: 23, maxrateKbps: 8_000 });
+    expect(storyPreviewKey(SAY_WHAT_CAPTION_LOOK, { ...PREVIEW_ENCODE, crf: 18 })).not.toBe(key);
+    expect(storyPreviewKey(SAY_WHAT_CAPTION_LOOK, { ...PREVIEW_ENCODE, maxrateKbps: 5_000 })).not.toBe(key);
+    expect(storyPreviewKey({ ...SAY_WHAT_CAPTION_LOOK, size: 0.08 })).not.toBe(key);
+    expect(captionBurnKey(SAY_WHAT_CAPTION_LOOK, [])).not.toBe(key);
   });
 
   it("leaves a title-flash cold open's words out (the title is on the screen), and every other part's in", () => {

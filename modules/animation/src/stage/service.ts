@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { ANIMATION_RENDER_LIST_LIMIT, AnimationRenderJobInput, AnimationRenderReport, AnimationRenderRequest, StoryLookChoice, type AnimationEstimateView, type AnimationRenderStatus, type AnimationRenderSummaryView, type AnimationRenderView } from '@docengine/core';
-import type { AnimationRender, Database, Job, Project } from '@docengine/database';
+import type { AnimationRender, Database, Job, Prisma, Project } from '@docengine/database';
 import { ConflictError, EVENT, NotFoundError, type ProjectService } from '@docengine/pipeline';
 import type { ProviderSet } from '@docengine/providers';
 import { CastLibrary } from '../cast/service.ts';
@@ -132,6 +132,16 @@ export function lookChoiceOf(metadata: unknown): StoryLookChoice | null {
   return StoryLookChoice.safeParse(look).data ?? null;
 }
 
+/** What is asked for with a render, or not at all: all of it is written in the transaction that queues the render. */
+export interface RenderAsked {
+  /** What to fix, by scene ("*": every scene). */
+  fixes?: Record<string, string[]>;
+  /** KI-984: done before the render is checked and queued (an episode's part given up for the new video). */
+  before?: (tx: Prisma.TransactionClient) => Promise<void>;
+  /** KI-984: done once it is queued (the owner's words kept as a note). */
+  after?: (tx: Prisma.TransactionClient) => Promise<void>;
+}
+
 /** Why a render's job could not read what it was asked with, in the owner's words. */
 const unreadable = (issue?: { path: readonly PropertyKey[]; message: string }): string =>
   issue?.path[0] === 'fixes'
@@ -258,7 +268,7 @@ export class AnimationService {
   }
 
   /** Start a confirmed render of an approved version: the job and its render row, in one transaction. */
-  async render(projectRef: string, raw: AnimationRenderRequest, actor: string, opts: { fixes?: Record<string, string[]> } = {}): Promise<{ render: AnimationRenderView; job: Job }> {
+  async render(projectRef: string, raw: AnimationRenderRequest, actor: string, opts: RenderAsked = {}): Promise<{ render: AnimationRenderView; job: Job }> {
     const input = AnimationRenderRequest.parse(raw);
     const { db, ceilingUsd } = this.deps;
     if (!this.deps.realStage) throw new ConflictError('An animated render needs the real choreographer: configure the AI provider (it is a MOCK stage here)');
@@ -297,9 +307,10 @@ export class AnimationService {
           await t.animationRender.create({
             data: { id: renderId, projectId: project.id, storyboardId: input.storyboardId, storyboardVersion: input.version, voiceAssemblyId: row.voiceAssemblyId, status: 'QUEUED', jobId: j.id, estimatedCostUsd: estimate.totalUsd, maxCostUsd: input.maxCostUsd, createdBy: actor },
           });
+          await opts.after?.(t);
         },
       };
-    });
+    }, opts.before);
     return { render: await this.get(renderId), job };
   }
 

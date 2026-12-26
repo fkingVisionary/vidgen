@@ -1,13 +1,17 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createChannel } from '@docengine/animation';
-import { SAY_WHAT_PROFILE, sayWhatGuide } from '@docengine/channel';
-import { HISTORY_ECONOMICS_PROFILE, historyEconomicsGuide, type EpisodePageView, type EpisodeReadinessView, type EpisodeSummaryView, type HealthView, type PitchCandidate } from '@docengine/core';
+import { SAY_WHAT_CAPTION_LOOK, SAY_WHAT_PROFILE, sayWhatGuide } from '@docengine/channel';
+import { HISTORY_ECONOMICS_PROFILE, historyEconomicsGuide, type EpisodeFirstStoryView, type EpisodePageView, type EpisodeReadinessView, type EpisodeSummaryView, type HealthView, type PitchCandidate } from '@docengine/core';
 import { NAMED_NOT_FOUND } from '@docengine/judge';
 import { emptyDraft, pitchRequest } from '../../../web/src/episode-plan.ts';
 import { CountingSearch, FakePitchAI, pitchStory, themedPitch, type StoryOpts } from '@docengine/judge/episodes/testing';
-import { ALL_MOCK, createProviders } from '@docengine/providers';
+import { ALL_MOCK, createProviders, type ProviderSet } from '@docengine/providers';
 import type { FastifyInstance } from 'fastify';
 import { pino } from 'pino';
 import { afterEach, describe, expect, it } from 'vitest';
+import { seedEpisodeMedia, setFrameCaptionLook } from '../../../../modules/episode-media/src/testing.ts';
 import { useTestDatabase } from '../../../../test/helpers.ts';
 import { buildApp } from '../app.ts';
 import { createContainer, type AppContainer } from '../container.ts';
@@ -35,11 +39,11 @@ afterEach(async () => {
 const PILOT = ['Hanoi rat bounty, 1902', "Diocletian's price edict, 301 AD", 'Kipper- und Wipperzeit, 1620s'];
 const TOPIC = 'Fixes that backfired';
 
-async function start(extra: Record<string, string> = {}) {
+async function start(extra: Record<string, string> = {}, other: Partial<ProviderSet> = {}) {
   const env = parseEnv({ DATABASE_URL: process.env.TEST_DATABASE_URL!, NODE_ENV: 'test', LOG_LEVEL: 'silent', WEB_DIST_DIR: '/nonexistent', EPISODES_ENABLED: 'true', QA_MODEL: 'checker-model', ...extra });
   const ai = new FakePitchAI();
   const search = new CountingSearch();
-  const c = createContainer(env, pino({ level: 'silent' }), { db, providers: { ...createProviders(ALL_MOCK), ai, research: search } });
+  const c = createContainer(env, pino({ level: 'silent' }), { db, providers: { ...createProviders(ALL_MOCK), ai, research: search, ...other } });
   const app = await buildApp(c);
   open.push({ app, c });
   const get = (url: string) => app.inject({ method: 'GET', url });
@@ -317,6 +321,7 @@ describe('the episode routes', () => {
         atGate1: false,
         // KI-910: a hold about one story's render links to that story; this one is about the pitch.
         storyHref: null,
+        storyProjectId: null,
       });
       expect(page.journey.now).toMatchObject({ tone: 'YOU' });
       // The pitch was paid for by the scripted writer: the spend is the episode's.
@@ -476,5 +481,70 @@ describe('the episode routes', () => {
     expect(items[1]).toMatchObject({ status: 'DENIED', open: false, journey: { now: { tone: 'ENDED' } } });
     const openOnly = await s.ok<{ items: EpisodeSummaryView[] }>(await s.get('/api/episodes?open=true'));
     expect(openOnly.items.map((i) => i.id)).toEqual([ep.id]);
+  });
+});
+
+/**
+ * KI-988: a finished story gets its lighter copy, with its captions in it, because a page was read: without that, every
+ * story plays its full file. Nothing hands these reads a stand-in: the route starts the copy, and FFmpeg makes it from
+ * a test picture of a few seconds in MOCK storage.
+ */
+describe("the lighter copies of an episode's finished stories (KI-988)", () => {
+  async function finishedStories() {
+    const dir = await mkdtemp(join(tmpdir(), 'story-copies-'));
+    const f = await seedEpisodeMedia(db, { dir }).finally(() => rm(dir, { recursive: true, force: true }));
+    await setFrameCaptionLook(db, f.frame.frameProjectId, SAY_WHAT_CAPTION_LOOK);
+    const s = await start({}, { storage: f.providers.storage });
+    const renders = [f.renders.S1!, f.renders.S2!];
+    const { projectId } = await db.animationRender.findUniqueOrThrow({ where: { id: renders[0]!.renderId } });
+    /** The renders that have a copy, one entry for each copy. */
+    const copied = async () => {
+      const rows = await db.mediaAsset.findMany({ where: { provider: 'story-caption-preview' } });
+      return rows.map((r) => (r.metadata as { renderId: string }).renderId).sort();
+    };
+    /** The page read again every quarter of a second, as an open page reads it, until these renders have a copy. */
+    const readUntil = async (url: string, wanted: string[]) => {
+      const read = async () => {
+        await s.ok(await s.get(url));
+        return copied();
+      };
+      await expect.poll(read, { timeout: 120_000, interval: 250 }).toEqual([...wanted].sort());
+    };
+    const { episodeId, frameProjectId } = f.frame;
+    return { s, episodeId, frameProjectId, renders, firstProjectId: projectId, copied, readUntil };
+  }
+
+  it("reading the episode's page has one made of every finished story, and then plays it", { timeout: 300_000 }, async () => {
+    const { s, episodeId, renders, copied, readUntil } = await finishedStories();
+    const url = `/api/episodes/${episodeId}`;
+    const full = renders.map((r) => `/api/media/${r.assetId}`);
+    const videos = async () => (await s.ok<EpisodePageView>(await s.get(url))).progress.stories.map((x) => x.video!);
+    expect(await copied()).toEqual([]);
+    expect((await videos()).map((v) => v.url)).toEqual(full);
+    await readUntil(url, renders.map((r) => r.renderId));
+    const now = await videos();
+    expect(now.map((v) => v.fullUrl)).toEqual(full);
+    for (const [i, v] of now.entries()) expect(v).toMatchObject({ url: expect.not.stringContaining(full[i]!), captions: null });
+  });
+
+  it("so does reading the first story's section, after “Make the rest” and before it", { timeout: 300_000 }, async () => {
+    const { s, episodeId, frameProjectId, renders, firstProjectId, readUntil } = await finishedStories();
+    const url = `/api/episodes/${episodeId}/first-story`;
+    const { renderId, assetId } = renders[0]!;
+    const section = async () => s.ok<EpisodeFirstStoryView>(await s.get(url));
+    const data = { oneStoryFirst: true, firstStoryProjectId: firstProjectId, restStartedAt: new Date() };
+    await db.episode.update({ where: { id: episodeId }, data });
+    await readUntil(url, [renderId]);
+    const rest = await section();
+    const played = { fullUrl: `/api/media/${assetId}`, captions: null };
+    expect(rest).toMatchObject({ stage: 'REST', stop: null, video: played });
+
+    // Another look: the copy made in the old one is not this one's, and a new one is made.
+    await db.episode.update({ where: { id: episodeId }, data: { restStartedAt: null } });
+    await setFrameCaptionLook(db, frameProjectId, { ...SAY_WHAT_CAPTION_LOOK, size: 0.08 });
+    await readUntil(url, [renderId, renderId]);
+    const making = await section();
+    expect(making).toMatchObject({ stage: 'MAKING', stop: null, video: played });
+    expect(making.video!.url).not.toBe(rest.video!.url);
   });
 });

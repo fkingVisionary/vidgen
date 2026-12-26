@@ -1,11 +1,14 @@
-import type { EpisodeOpenHoldView, EpisodePickView, OwnerHoldChoice } from '@docengine/core';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useRef, useState, type ReactNode } from 'react';
+import { RENDER_WORDS_MAX, type EpisodeOpenHoldView, type EpisodePickView, type OwnerHoldChoice } from '@docengine/core';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useId, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
-import { episodesApi } from '../../api.ts';
+import { plainReason } from '../../animation-plan.ts';
+import { api, episodesApi } from '../../api.ts';
 import { SHEET_WORDS, choiceCost, dollars, pickLabel, placeYear, plainRefusal } from '../../episode-plan.ts';
+import { FIRST_STORY_WORDS, FIX_WORDS, changeProblem, fixCost, fixPlan } from '../../first-story-plan.ts';
 import { withLocal } from '../../format.ts';
 import { detailLines } from '../../judge-plan.ts';
+import { AskFirst } from '../ask-first.tsx';
 
 /**
  * The New video sheet's parts (02): the bottom bar (what is asked, what it costs at most, the publishing account and
@@ -173,6 +176,72 @@ export function Details({ text }: { text: string | null }) {
   );
 }
 
+/**
+ * "Fix this" on a finished video (KI-984): the owner's words, which scenes they are about, and what the video again
+ * costs and may spend. "Send" asks that once more before anything is sent, and is off where the video cannot be made
+ * again now. `projectId`: the story (null: not known; it is then only said that this is paid). `start`: the words of a
+ * change that came to nothing, so that they are not typed twice (KI-968).
+ */
+export function FixForm({
+  projectId,
+  start = '',
+  label = FIX_WORDS.label,
+  placeholder = FIX_WORDS.placeholder,
+  next = FIX_WORDS.next,
+  busy,
+  onSend,
+  onCancel,
+}: {
+  projectId: string | null;
+  start?: string;
+  label?: string;
+  placeholder?: string;
+  next?: string;
+  busy: boolean;
+  onSend: (words: string) => void;
+  onCancel: () => void;
+}) {
+  const id = useId();
+  const [words, setWords] = useState(start);
+  // Read as the form opens: what a story has left changes with every render of it.
+  const again = useQuery({ queryKey: ['render-again', projectId], queryFn: () => api.renderAgain(projectId!), enabled: projectId !== null, retry: 1, refetchOnMount: 'always' });
+  const reading = projectId !== null && again.isPending;
+  const cost = fixCost(again.data ? { ...again.data, blocked: again.data.blocked && plainReason(again.data.blocked) } : null);
+  const problem = changeProblem(words);
+  const plan = fixPlan(words, again.data?.watched?.scenes);
+  const off = busy || reading || cost.off || problem !== null;
+  return (
+    <div className="space-y-2 rounded-lg border border-stone-200 bg-white p-3" role="group" aria-label={label} data-fix-form>
+      <label htmlFor={id} className="block text-base font-semibold text-stone-900">
+        {label}
+      </label>
+      <textarea id={id} className="block min-h-28 w-full min-w-0 rounded-lg border border-stone-300 px-3 py-2.5 text-base" value={words} maxLength={RENDER_WORDS_MAX} placeholder={placeholder} onChange={(ev) => setWords(ev.target.value)} />
+      {plan && (
+        <p className="text-sm leading-snug break-words text-stone-700 tabular-nums" data-fix-plan>
+          {plan}
+        </p>
+      )}
+      <p className="text-sm leading-snug font-medium break-words text-stone-900 tabular-nums" data-fix-cost={cost.off ? 'blocked' : reading ? 'reading' : 'said'}>
+        {reading ? FIX_WORDS.pricing : cost.line}
+      </p>
+      <p className="text-xs leading-snug text-stone-600">{next}</p>
+      {words.trim() && problem && <p className="text-sm text-red-700">{problem}</p>}
+      <div className="grid grid-cols-2 gap-2">
+        <AskFirst question={cost.ask} onYes={() => onSend(words.trim())} off={off}>
+          {(askFirst) => (
+            <button type="button" disabled={off} onClick={askFirst} className="min-h-12 rounded-lg bg-stone-900 px-3 text-base font-semibold text-white hover:bg-stone-700 disabled:cursor-not-allowed disabled:opacity-50" data-fix-send>
+              {busy ? FIRST_STORY_WORDS.sending : FIRST_STORY_WORDS.send}
+            </button>
+          )}
+        </AskFirst>
+        <button type="button" onClick={onCancel} className="min-h-12 rounded-lg bg-white px-3 text-base font-medium text-stone-900 ring-1 ring-stone-300 hover:bg-stone-50">
+          {FIRST_STORY_WORDS.cancel}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /** What the card asks before it sends a choice: its own question (KI-968), else what the choice may spend. */
 const confirmWords = (c: OwnerHoldChoice): string =>
   c.confirm ?? SHEET_WORDS.confirmSpend(c.label, withLocal(dollars(c.aboutUsd ?? 0), c.aboutUsd));
@@ -184,7 +253,8 @@ const confirmWords = (c: OwnerHoldChoice): string =>
  * sent. One answer at a time (a second tap sends nothing), and the
  * card stays answered until the page has read the episode again. A refused answer is said under them. A `note` is a
  * line under the sentence that the page adds (a budget hold's pointer to Change budget). KI-910, `watchHref`: a hold
- * about one story's render links to that story's video, so the owner can watch it before answering.
+ * about one story's render links to that story's video, so the owner can watch it before answering. KI-984: "Fix this"
+ * there opens the box for their words, with what the render again costs (`projectId`: that story).
  */
 export function HoldCard({
   episodeId,
@@ -194,6 +264,7 @@ export function HoldCard({
   title,
   note,
   watchHref,
+  projectId,
 }: {
   episodeId: string;
   sentence: string;
@@ -202,13 +273,16 @@ export function HoldCard({
   title?: string;
   note?: ReactNode;
   watchHref?: string | null;
+  projectId?: string | null;
 }) {
   const qc = useQueryClient();
   const sending = useRef(false);
   const [asking, setAsking] = useState<OwnerHoldChoice | null>(null);
+  const [fixing, setFixing] = useState<OwnerHoldChoice | null>(null);
   const [answered, setAnswered] = useState(false);
   const answer = useMutation({
-    mutationFn: (c: OwnerHoldChoice) => episodesApi.resume(episodeId, { action: c.action, ...(c.named !== undefined ? { named: c.named } : {}), ...(c.candidateKey !== undefined ? { candidateKey: c.candidateKey } : {}) }),
+    mutationFn: ({ c, words }: { c: OwnerHoldChoice; words?: string }) =>
+      episodesApi.resume(episodeId, { action: c.action, ...(c.named !== undefined ? { named: c.named } : {}), ...(c.candidateKey !== undefined ? { candidateKey: c.candidateKey } : {}), ...(words ? { note: words } : {}) }),
     onSuccess: async () => {
       setAnswered(true);
       await Promise.all([qc.invalidateQueries({ queryKey: ['episode', episodeId] }), qc.invalidateQueries({ queryKey: ['episodes'] }), qc.invalidateQueries({ queryKey: ['inbox'] })]);
@@ -217,12 +291,14 @@ export function HoldCard({
       sending.current = false;
     },
   });
-  const send = (c: OwnerHoldChoice) => {
+  const send = (c: OwnerHoldChoice, words?: string) => {
     if (sending.current || answered) return;
     sending.current = true;
     setAsking(null);
-    answer.mutate(c);
+    answer.mutate({ c, ...(words ? { words } : {}) });
   };
+  // "Fix this" is sent with words; what they cost is asked in its own form.
+  const tapped = (c: OwnerHoldChoice) => (c.action === 'CHANGE' ? setFixing(c) : choiceCost(c.aboutUsd) || c.confirm ? setAsking(c) : send(c));
   const busy = answer.isPending || answered;
   const key = (c: OwnerHoldChoice) => `${c.action}-${c.named ?? ''}-${c.candidateKey ?? ''}`;
   return (
@@ -238,7 +314,7 @@ export function HoldCard({
         </Link>
       )}
       <Details text={details ?? null} />
-      {choices.length > 0 && !asking && (
+      {choices.length > 0 && !asking && !fixing && (
         <div className="flex flex-col gap-2">
           {choices.map((c, i) => {
             const cost = choiceCost(c.aboutUsd);
@@ -247,7 +323,7 @@ export function HoldCard({
                 key={key(c)}
                 type="button"
                 disabled={busy}
-                onClick={() => (cost || c.confirm ? setAsking(c) : send(c))}
+                onClick={() => tapped(c)}
                 className={`flex min-h-11 flex-col items-start rounded-lg px-3 py-2 text-left text-sm font-medium break-words disabled:opacity-50 ${i === 0 ? 'bg-stone-900 text-white hover:bg-stone-700' : 'bg-white text-stone-900 ring-1 ring-stone-300 hover:bg-stone-50'}`}
                 data-choice={c.action}
               >
@@ -258,6 +334,7 @@ export function HoldCard({
           })}
         </div>
       )}
+      {fixing && <FixForm projectId={projectId ?? null} start={fixing.note ?? ''} busy={busy} onSend={(words) => send(fixing, words)} onCancel={() => setFixing(null)} />}
       {asking && (
         <div className="space-y-2 rounded-lg bg-white px-3 py-2.5 ring-1 ring-stone-300" role="group" aria-label={asking.label} data-confirm={asking.action}>
           <p className="text-sm break-words text-stone-900" data-confirm-words>
@@ -282,9 +359,13 @@ export function HoldCard({
   );
 }
 
-/** The open hold's own card (a hold not about one named story): its sentence, the page's note, its details and its choices. */
+/**
+ * The open hold's own card (a hold not about one named story): its sentence, the page's note, its details and its
+ * choices. KI-984: made anew for each hold. An answer can bring the next question at once (a fix that needs more money),
+ * and the card of the one before stayed answered, with its buttons off.
+ */
 export function OpenHoldCard({ episodeId, hold, note }: { episodeId: string; hold: EpisodeOpenHoldView; note?: ReactNode }) {
-  return <HoldCard episodeId={episodeId} sentence={hold.sentence} details={hold.details} choices={hold.choices} title="On hold" note={note} watchHref={hold.storyHref ?? null} />;
+  return <HoldCard key={hold.at ?? hold.sentence} episodeId={episodeId} sentence={hold.sentence} details={hold.details} choices={hold.choices} title="On hold" note={note} watchHref={hold.storyHref ?? null} projectId={hold.storyProjectId ?? null} />;
 }
 
 /** Work in progress the owner waits for, with nothing to answer: a spinner and its sentence ("Looking again for …"). */

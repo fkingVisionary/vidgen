@@ -105,7 +105,7 @@ beforeAll(async () => {
   await renderStills(spec(undefined), { frames: FRAMES, outDir: join(dir, 'clean'), publicDir: dir, browserExecutable });
   await renderStills(spec({ style: CAPTION_LOOK_CUE_STYLE, words: WORDS, look: LOOK }), { frames: FRAMES, outDir: join(dir, 'drawn'), publicDir: dir, browserExecutable });
   const ass = join(dir, 'captions.ass');
-  await writeFile(ass, captionLookAss(buildCaptionCues(WORDS, CAPTION_LOOK_CUE_STYLE), LOOK, { width: W, height: H, fps: FPS }));
+  await writeFile(ass, captionLookAss(buildCaptionCues(WORDS, CAPTION_LOOK_CUE_STYLE, [], { look: LOOK }), LOOK, { width: W, height: H, fps: FPS }));
   // The burn's own filter (burnCaptionsArgs' -vf), over each clean still held as a 30 fps video, the frame taken losslessly.
   const args = burnCaptionsArgs('in', ass, captionFontsDir(), 'out.ts');
   const vf = args[args.indexOf('-vf') + 1]!;

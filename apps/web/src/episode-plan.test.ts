@@ -1,9 +1,10 @@
 import type { EpisodeNeedView, EpisodeOpenHoldView, EpisodePageView, EpisodePickView } from '@docengine/core';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it } from 'vitest';
-import { NeedsYouStack } from './components/episode/EpisodeProgress.tsx';
+import { NeedsYouStack, StoryPlayer } from './components/episode/EpisodeProgress.tsx';
 import {
   BUDGET_WORDS,
   budgetChangedWords,
@@ -20,6 +21,7 @@ import {
   captionsVtt,
   cardNeeds,
   episodeRefetchMs,
+  keptVideo,
   orderWidths,
   runtimeScale,
   storyCells,
@@ -410,13 +412,78 @@ describe('captionsVtt', () => {
   it('cuts each part into short cues, never across parts, moved by where the narration starts', () => {
     const vtt = captionsVtt(
       [
-        { words: [{ word: 'In', startMs: 0, endMs: 200 }, { word: '1902', startMs: 200, endMs: 800 }, { word: 'Hanoi', startMs: 800, endMs: 1200 }, { word: 'paid.', startMs: 1200, endMs: 1500 }, { word: 'Rats', startMs: 1600, endMs: 1900 }] },
-        { words: [{ word: 'Then', startMs: 2500, endMs: 2800 }] },
+        {
+          text: 'In 1902 Hanoi paid. Rats',
+          words: [
+            { word: 'In', startMs: 0, endMs: 200 },
+            { word: '1902', startMs: 200, endMs: 800 },
+            { word: 'Hanoi', startMs: 800, endMs: 1200 },
+            { word: 'paid', startMs: 1200, endMs: 1500 },
+            { word: 'Rats', startMs: 1600, endMs: 1900 },
+          ],
+        },
+        { text: 'Then', words: [{ word: 'Then', startMs: 2500, endMs: 2800 }] },
       ],
       400,
     );
-    expect(vtt).toBe('WEBVTT\n\n00:00:00.400 --> 00:00:01.900\nIn 1902 Hanoi paid.\n\n00:00:02.000 --> 00:00:02.300\nRats\n\n00:00:02.900 --> 00:00:03.200\nThen\n');
-    expect(captionsVtt([{ words: [] }], 0)).toBeNull();
+    const at = 'line:71% position:50% size:50% align:center';
+    expect(vtt).toBe(
+      [
+        'WEBVTT',
+        `00:00:00.400 --> 00:00:01.900 ${at}\nIn 1902 Hanoi paid.`,
+        `00:00:02.000 --> 00:00:02.300 ${at}\nRats`,
+        `00:00:02.900 --> 00:00:03.200 ${at}\nThen\n`,
+      ].join('\n\n'),
+    );
+    expect(captionsVtt([{ text: '', words: [] }], 0)).toBeNull();
+  });
+
+  /** The text of each cue: its lines after the times. */
+  const cueTexts = (vtt: string | null) => (vtt ?? '').trim().split('\n\n').slice(1).map((c) => c.split('\n').slice(1).join(' '));
+  const part = (text: string, said: string) => ({ text, words: said.split(' ').map((word, i) => ({ word, startMs: i * 300, endMs: i * 300 + 250 })) });
+
+  it('says the words as the script writes them: the voice times them with no marks (KI-988)', () => {
+    const said = 'At 7 15 a.m the guards left No police helicopter will follow it Rats bulbs all of it was gone within the hour';
+    const text = 'At 7:15 a.m. the guards left. No police helicopter will follow it. Rats & bulbs <all of it> was gone within the hour.';
+    const cues = cueTexts(captionsVtt([part(text, said)], 0));
+    expect(cues.slice(0, 2)).toEqual(['At 7:15 a.m. the guards left.', 'No police helicopter will follow it.']);
+    // Each sentence begins a cue, none is wider than before, and a mark that WebVTT reads as a tag is escaped.
+    expect(cues[2]).toMatch(/^Rats&amp; bulbs &lt;all of it&gt;/);
+    for (const c of cues) expect(c.replace(/&\w+;/g, '&').length, c).toBeLessThanOrEqual(42);
+  });
+});
+
+describe('a video that is open while the page is read again (KI-988)', () => {
+  const captions = { timelineUrl: '/api/voice/assemblies/V1/timeline', narrationOffsetMs: 400 };
+  const full = { url: '/api/media/render-1', captions };
+  const copy = { url: '/api/media/copy-1', fullUrl: '/api/media/render-1', captions: null };
+  const started = { of: '/api/media/render-1', video: full, key: 'blob:1' };
+
+  it.each([
+    ['not started: the newest is shown', null, copy, null],
+    ['started, and its lighter copy is ready: goes on with the file it started', started, copy, started],
+    ['started, and read again as it was', started, { ...full }, started],
+    ['started before its captions were read: they are laid over it', { ...started, video: { ...full, captions: null } }, full, started],
+    ['started on the copy, and the copy is gone', { ...started, video: copy, key: 'none' }, full, { ...started, video: copy, key: 'none' }],
+    ['another render of the story: shown at once', started, { url: '/api/media/render-2', captions }, null],
+    ['a copy of another render: shown at once', started, { url: '/api/media/copy-2', fullUrl: '/api/media/render-2', captions: null }, null],
+  ])('%s', (_, was, video, kept) => {
+    expect(keptVideo(was, video)).toEqual(kept);
+  });
+
+  const html = (video: Parameters<typeof StoryPlayer>[0]['video']) =>
+    renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(StoryPlayer, { video, className: 'aspect-video' })));
+
+  it('says a lighter copy is one, with the way to the full video, and nothing of the kind under a full one', () => {
+    const out = html(copy);
+    expect(out).toContain('src="/api/media/copy-1"');
+    expect(out).toContain('A lighter copy for watching. The episode is made from the full-quality video.');
+    expect(out).toMatch(/<a href="\/api\/media\/render-1"[^>]*>Watch the full-quality video<\/a>/);
+    expect(out).not.toContain('<track');
+    const plain = html(full);
+    expect(plain).toContain('src="/api/media/render-1"');
+    expect(plain).not.toContain('lighter copy');
+    expect(plain).not.toContain('<a ');
   });
 });
 

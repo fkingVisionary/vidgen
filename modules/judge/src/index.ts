@@ -591,6 +591,7 @@ export { FINAL_ARTIFACT_KIND, FINAL_TARGET_RULE, TOO_LARGE_PREFIX, buildFinalDig
 export { ASSEMBLER_VERSION, MAX_ASSEMBLE_JOBS, cutFailedHold, loadFinish, manifestHashOf, manifestOf, type CutState, type FinishState, type Manifest, type SegmentState } from './episodes/steps/assembling.ts';
 export { EPISODE_PACKAGING_ESTIMATE_USD, type QaAction, type QaExtra } from './episodes/steps/qa.ts';
 export { type AwaitAction, type AwaitExtra } from './episodes/steps/awaiting.ts';
+export { scenesOf } from './episodes/steps/made.ts';
 export { PILOT_PRIVACY_NOTE, STALE_CUT, gate2Approval, isPilot, type FinalDecision } from './episodes/service.ts';
 // THUMB-1 (SW-035): the two thumbnail styles drawn over a painted scene, for the Sample page's thumbnail preview.
 export { readBrandSvg } from './thumbnails/brand-art.ts';

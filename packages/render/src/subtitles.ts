@@ -1,5 +1,11 @@
 import type { RenderCaptionStyle, RenderCaptionWord } from '@docengine/core';
-import { buildCaptionCues, CAPTION_RULES, type CaptionCue, captionLines } from './compositions/captions.ts';
+import {
+  buildCaptionCues,
+  CAPTION_RULES,
+  type CaptionCue,
+  type CaptionCueOptions,
+  captionLines,
+} from './compositions/captions.ts';
 import type { SegmentRole, SegmentTiming } from './episode/normalise.ts';
 
 /**
@@ -9,8 +15,17 @@ import type { SegmentRole, SegmentTiming } from './episode/normalise.ts';
  * are written as SRT and WebVTT. Chapters come from the segment offsets.
  */
 
-/** Cues from word timings, by the caption rules of a style (subtitle: up to two lines of ~40 characters), never across a scene cut (`cuts`, on the words' timeline). */
-export const cuesFromWords = (words: readonly RenderCaptionWord[], style: RenderCaptionStyle = 'subtitle', cuts: readonly number[] = []): CaptionCue[] => buildCaptionCues(words, style, cuts);
+/**
+ * Cues from word timings, by the caption rules of a style (subtitle: up to two lines of ~40 characters), never across a
+ * scene cut (`cuts`, on the words' timeline). `look` (KI-988): the caption look they are drawn in, for captions burned
+ * into a picture; a caption file has none, and is cut as it always was.
+ */
+export const cuesFromWords = (
+  words: readonly RenderCaptionWord[],
+  style: RenderCaptionStyle = 'subtitle',
+  cuts: readonly number[] = [],
+  o: CaptionCueOptions = {},
+): CaptionCue[] => buildCaptionCues(words, style, cuts, o);
 
 /** Cues moved along the timeline (their words too). */
 export const shiftCues = (cues: readonly CaptionCue[], offsetMs: number): CaptionCue[] =>
@@ -35,12 +50,16 @@ export interface CaptionPart {
  * The episode's cues: each segment's words cut into cues on their own (a cue
  * never spans a join), shifted by the segment's offset plus its narration
  * offset, and held no longer than the segment lasts or the next cue begins.
- * Cue times are whole milliseconds.
+ * Cue times are whole milliseconds. `look`: as in cuesFromWords.
  */
-export const episodeCues = (parts: readonly CaptionPart[], style: RenderCaptionStyle = 'subtitle'): CaptionCue[] => {
+export const episodeCues = (
+  parts: readonly CaptionPart[],
+  style: RenderCaptionStyle = 'subtitle',
+  o: CaptionCueOptions = {},
+): CaptionCue[] => {
   const all = parts.flatMap((p) => {
     const end = p.startMs + p.durationMs;
-    return shiftCues(cuesFromWords(p.words, style, p.cuts), p.startMs + (p.narrationOffsetMs ?? 0))
+    return shiftCues(cuesFromWords(p.words, style, p.cuts, o), p.startMs + (p.narrationOffsetMs ?? 0))
       .map((c) => ({ ...c, startMs: Math.round(c.startMs), endMs: Math.round(Math.min(c.endMs, end)) }))
       .filter((c) => c.endMs > c.startMs);
   });
