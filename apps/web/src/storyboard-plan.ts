@@ -36,6 +36,8 @@ import {
   VISUAL_TREATMENT_LABELS,
   VISUAL_TREATMENTS,
   VOICE_RUN_KIND_LABELS,
+  putRightFirst,
+  shotsWords,
   type ApproachSummaryView,
   type ContinuitySpec,
   type CostBucket,
@@ -791,9 +793,9 @@ export function planTerms(p: Pick<ProjectDetailView, 'status' | 'storyboard'>, c
 export function approvalNeeds(v: Pick<StoryboardVersionView, 'qa' | 'shots' | 'narration' | 'narrationLane' | 'scope'>): string[] {
   const out: string[] = [];
   const blocking = v.qa.live.filter((f) => f.severity === 'BLOCKING').length;
-  if (blocking) out.push(`${blocking} blocking finding${blocking === 1 ? '' : 's'} to resolve (see QA)`);
+  if (blocking) out.push(`${putRightFirst(blocking)} (listed under “Checks”)`);
   const rejected = v.shots.filter((s) => s.review === 'REJECTED').map((s) => s.key);
-  if (rejected.length) out.push(`${rejected.join(', ')} ${rejected.length === 1 ? 'is' : 'are'} rejected: edit ${rejected.length === 1 ? 'it' : 'them'}, or clear the decision`);
+  if (rejected.length) out.push(`${shotsWords(rejected)} ${rejected.length === 1 ? 'is' : 'are'} rejected: edit ${rejected.length === 1 ? 'it' : 'them'}, or clear the decision`);
   if (v.scope === 'FULL' && v.narration.approval !== 'GATE_APPROVED') out.push('plan it on the film’s approved narration: the film’s storyboard is approved only on that narration');
   else if (v.narration.approval === 'UNREVIEWED') {
     const t = takesApproved(v.narrationLane);

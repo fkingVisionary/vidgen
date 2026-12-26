@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { PROJECT_STATUSES, type ProjectStatus } from './enums.ts';
+import { serviceAwayError, serviceAwayWords } from './episode-progress.ts';
 import {
   JOURNEY_STEPS,
   JOURNEY_STOPS,
@@ -10,6 +11,8 @@ import {
   deriveJourney,
   episodeOutSentence,
   journeySpan,
+  sharedTrouble,
+  storiesNamed,
   storiesWords,
   type EpisodeJourneyInput,
   type Journey,
@@ -263,7 +266,7 @@ describe('an episode', () => {
     expect(states(j)).toEqual({ STORIES: 'DONE', RESEARCH: 'DONE', WRITING: 'DONE', VOICE: 'DONE', PICTURES: 'NOW', FINISH: 'TODO', OUT: 'TODO' });
     expect(j.stops.find((s) => s.stop === 'PICTURES')!.count).toEqual({ done: 1, total: 3 });
     expect(j.stops.find((s) => s.stop === 'VOICE')!.count).toEqual({ done: 3, total: 3 });
-    expect(j.now).toEqual({ tone: 'NOW', text: 'Animating story 2 of 3', left: 'about 1 h 40 min left', sentence: 'Animating story 2 of 3 · about 1 h 40 min left', more: 'About 1 h 40 min left. Nothing needs you.' });
+    expect(j.now).toEqual({ tone: 'NOW', text: 'Animating “Rome\'s prices”', left: 'about 1 h 40 min left', sentence: 'Animating “Rome\'s prices” · about 1 h 40 min left', more: 'About 1 h 40 min left. Nothing needs you.' });
     expect(j.badge).toBe('Working');
     expect(j.lanes.map((l) => [l.n, l.title, l.era, l.word])).toEqual([
       [1, "Hanoi's rats", '1902', 'done'],
@@ -280,13 +283,13 @@ describe('an episode', () => {
   it('three stories at different steps of writing', () => {
     const j = deriveEpisodeJourney(WRITING_2_AND_3);
     expect(j.stop).toBe('WRITING');
-    expect(j.now.sentence).toBe('Writing stories 2 and 3 of 3 · about 10 min left');
+    expect(j.now.sentence).toBe('Writing 2 of 3 stories · about 10 min left');
     expect(j.lanes.map((l) => l.word)).toEqual(['waits its turn', 'being written', 'being written']);
     expect(j.lanes[0]!.cells.map((c) => c.state)).toEqual(['DONE', 'DONE', 'DONE', 'WAITING', 'TODO', 'TODO']);
     expect(j.stops.find((s) => s.stop === 'WRITING')!.count).toEqual({ done: 1, total: 3 });
 
     const one = deriveEpisodeJourney(episode('SCRIPTING', { stories: [story(1, 'SCRIPT_APPROVED'), story(2, 'SCRIPT_DRAFT', { working: true }), story(3, 'SCRIPT_APPROVED')] }));
-    expect(one.now.sentence).toBe('Writing story 2 of 3');
+    expect(one.now.sentence).toBe("Writing “Rome's prices”");
     expect(one.now.more).toBe('Nothing needs you.');
     const all = deriveEpisodeJourney(episode('COMMISSIONING', { candidates: picks('RESEARCHING'), stories: [1, 2, 3].map((n) => story(n, 'RESEARCHING', { working: true })) }));
     expect(all.now.sentence).toBe('Researching all 3 stories');
@@ -298,9 +301,9 @@ describe('an episode', () => {
     const two = voice([2, 3]);
     expect(two.stop).toBe('VOICE');
     expect(states(two)).toMatchObject({ VOICE: 'YOU' });
-    expect(two.now).toMatchObject({ tone: 'YOU', text: 'Stories 2 and 3 wait for you', left: null, more: 'Story 1 goes on.' });
+    expect(two.now).toMatchObject({ tone: 'YOU', text: '2 of 3 stories wait for you', left: null, more: "“Hanoi's rats” goes on." });
     expect(two.lanes.map((l) => l.word)).toEqual(['being voiced', 'waits for you', 'waits for you']);
-    expect(voice([2]).now).toMatchObject({ text: 'Story 2 waits for you', more: 'Stories 1 and 3 go on.' });
+    expect(voice([2]).now).toMatchObject({ text: "“Rome's prices” waits for you", more: '2 of 3 stories go on.' });
     expect(voice([1, 2, 3]).now).toMatchObject({ text: 'All 3 stories wait for you', more: null });
 
     expect(deriveEpisodeJourney(episode('PITCHED', { candidates: picks('PITCHED') }))).toMatchObject({ stop: 'STORIES', lanes: [], now: { tone: 'YOU', sentence: 'Waiting for you: approve the stories' } });
@@ -312,7 +315,7 @@ describe('an episode', () => {
 
   it('failed and held', () => {
     const failed = deriveEpisodeJourney(episode('PRODUCING', { stories: [1, 2, 3].map((n) => story(n, 'STORYBOARD_APPROVED', { working: n === 3 })), segments: order('RENDERED', 'FAILED', 'PLANNED'), left: LEFT_100_MIN }));
-    expect(failed.now).toMatchObject({ tone: 'FAILED', text: 'Story 2 failed', left: null, more: 'Story 3 goes on.' });
+    expect(failed.now).toMatchObject({ tone: 'FAILED', text: "“Rome's prices” failed", left: null, more: '“Clipped coins” goes on.' });
     expect(failed.lanes.map((l) => l.word)).toEqual(['done', 'failed', 'animating']);
     expect(states(failed)).toMatchObject({ PICTURES: 'FAILED' });
 
@@ -322,7 +325,7 @@ describe('an episode', () => {
       ['research check', 'NOW'],
       ['researching', 'NOW'],
     ]);
-    expect(researchFailed.now.text).toBe('Story 1 failed');
+    expect(researchFailed.now.text).toBe("“Hanoi's rats” failed");
     // Tried again: its job waits to run (or runs), so it has not failed.
     const retried = deriveEpisodeJourney(episode('COMMISSIONING', { stories: [story(1, 'FAILED', { failedFromStatus: 'RESEARCHING', queued: true }), story(2, 'FAILED', { failedFromStatus: 'RESEARCHING' }), story(3, 'FAILED', { failedFromStatus: 'RESEARCHING', working: true })] }));
     expect(retried.lanes.map((l) => [l.word, l.cells[1]!.state])).toEqual([
@@ -330,17 +333,19 @@ describe('an episode', () => {
       ['failed', 'FAILED'],
       ['researching', 'NOW'],
     ]);
-    expect(retried.now.text).toBe('Story 2 failed');
+    expect(retried.now.text).toBe("“Rome's prices” failed");
 
     const held = deriveEpisodeJourney({ ...ANIMATING_STORY_2, episode: { ...ANIMATING_STORY_2.episode, hold: { reason: 'Over the cap by about $4', at: ago(3) } } });
     expect(held.now).toMatchObject({ tone: 'YOU', text: 'Waiting for you: it is on hold', left: null, more: 'Nothing moves until you answer.' });
     expect(states(held)).toMatchObject({ PICTURES: 'YOU' });
     expect(held.badge).toBe('You');
 
-    // "Make one story first" (PILOT-SAFE-1): its two stops say which.
-    const stop = (reason: string) => deriveEpisodeJourney({ ...ANIMATING_STORY_2, episode: { ...ANIMATING_STORY_2.episode, hold: { reason, at: ago(1) } } }).now;
-    expect(stop('first-script: Story K1 "The Cobra Effect"\'s script v1 passed the Judge').text).toBe('Waiting for you: read story 1’s script');
-    expect(stop('first-watch: Story K1 "The Cobra Effect" is finished').text).toBe('Waiting for you: watch story 1');
+    // "Make one story first" (PILOT-SAFE-1): its two stops say which, and by its title (KI-993).
+    const stop = (reason: string, title: string | null = 'The Cobra Effect') =>
+      deriveEpisodeJourney({ ...ANIMATING_STORY_2, episode: { ...ANIMATING_STORY_2.episode, hold: { reason, at: ago(1) }, firstStory: { stage: 'READ', projectId: null, title, restStartedAt: null } } }).now;
+    expect(stop('first-script: Story K1 "The Cobra Effect"\'s script v1 passed the Judge').text).toBe('Waiting for you: read the script of “The Cobra Effect”');
+    expect(stop('first-watch: Story K1 "The Cobra Effect" is finished').text).toBe('Waiting for you: watch “The Cobra Effect”');
+    expect(stop('first-watch: Story K1 is finished', null).text).toBe('Waiting for you: watch the first story');
     expect(stop('first-watch: Story K1 "The Cobra Effect" is finished').tone).toBe('YOU');
     // L0-FRAME (KI-640): the presenter's lines wait for the owner's step on the presenter's page (nothing to answer here).
     expect(stop("frame: The frame's script v1 for running order v1 is written and waits for the owner's approval")).toMatchObject({ tone: 'YOU', text: 'Waiting for you: the presenter’s lines', more: 'It goes on by itself once you have done it on the presenter’s page.' });
@@ -416,7 +421,7 @@ describe('an episode', () => {
       ["Rome's prices", false, 'researching'],
       ['Story 3', true, 'not started'],
     ]);
-    expect(short.now.text).toBe('Researching stories 1 and 2 of 3');
+    expect(short.now.text).toBe('Researching 2 of 3 stories');
     const single = deriveEpisodeJourney(episode('SCRIPTING', { storiesTarget: 1, pilot: false, candidates: picks().slice(0, 1), stories: [story(1, 'SCRIPT_DRAFT', { working: true })] }));
     expect(single.now.text).toBe('Writing the story');
     expect(single.what).toBe('episode · 1 story');
@@ -426,7 +431,73 @@ describe('an episode', () => {
     const reordered = order('RENDERED', 'PLANNED', 'PLANNED').map((s) => (s.segmentKey === 'S1' ? { ...s, position: 9 } : s));
     const j = deriveEpisodeJourney({ ...ANIMATING_STORY_2, episode: { ...ANIMATING_STORY_2.episode, segments: reordered } });
     expect(j.lanes.map((l) => l.title)).toEqual(["Rome's prices", 'Clipped coins', "Hanoi's rats"]);
-    expect(j.now.text).toBe('Animating story 1 of 3');
+    // Told first now, and still the same story: its title says so where "story 1" would name another one than before.
+    expect(j.now.text).toBe("Animating “Rome's prices”");
+  });
+
+  // KI-993: a retry said by the runner, as the stories' own lines read it.
+  const DOWN =
+    'The voice service is having trouble. It is tried again by itself in about 5 minutes: nothing for you to do.';
+  const T0 = Date.parse('2026-12-26T00:00:00Z');
+  const away = (said: string, minutes: number) => {
+    const ms = minutes * 60_000;
+    return { words: serviceAwayWords(serviceAwayError(said, 'ProviderError'), ms)!, at: T0 + ms };
+  };
+  const voice = (minutes: number) => away('The voice service is having trouble (HTTP 503)', minutes);
+
+  it('says a service that is down for every story it waits for, and only then', () => {
+    const activity = { running: false, queued: true, fresh: false };
+    const at = (stories: EpisodeJourneyInput['stories']) =>
+      deriveEpisodeJourney({ ...episode('NARRATING', { stories: [...stories] }), activity });
+    const waits = (n: number, minutes: number) => story(n, 'SCRIPT_APPROVED', { queued: true, away: voice(minutes) });
+    // All three, their next tries a few minutes apart: one sentence, with the soonest.
+    const all = at([waits(1, 9), waits(2, 5), waits(3, 12)]);
+    expect(all.now).toEqual({ tone: 'WAITING', text: DOWN, left: null, sentence: DOWN, more: null, trouble: true });
+    expect(all.badge).toBe('Waiting');
+    expect(states(all)).toMatchObject({ VOICE: 'WAITING' });
+    // A story already voiced is not waited for, whatever holds up its next step.
+    const busy = away('The AI service is busy (HTTP 429)', 2);
+    const others = at([story(1, 'VOICE_COMPLETE', { queued: true, away: busy }), waits(2, 5), waits(3, 5)]);
+    expect(others.now).toMatchObject({ text: DOWN, trouble: true });
+    // One is still being voiced; one waits for the owner; one failed; one is held up by something else; one waits its
+    // turn.
+    const storage = away('The file storage is having trouble (HTTP 503)', 5);
+    for (const [why, first] of [
+      ['worked on', story(1, 'VOICE_GENERATING', { working: true })],
+      ['yours', story(1, 'SCRIPT_APPROVED', { waitsForYou: true })],
+      ['failed', story(1, 'FAILED', { failedFromStatus: 'VOICE_GENERATING' })],
+      ['another service', story(1, 'SCRIPT_APPROVED', { queued: true, away: storage })],
+      ['its turn', story(1, 'SCRIPT_APPROVED')],
+    ] as const) {
+      const j = at([first, waits(2, 5), waits(3, 5)]);
+      expect(j.now.text, why).not.toContain('service');
+      expect(j.now.trouble, why).toBeUndefined();
+    }
+    // "Make one story first": the others have not begun, and wait for it alone, whatever step it is at.
+    const alone = (stage: 'MAKING' | 'REST') => {
+      const drafts = [story(2, 'SCRIPT_DRAFT'), story(3, 'SCRIPT_DRAFT')];
+      const { episode: e, stories } = episode('SCRIPTING', { stories: [waits(1, 5), ...drafts] });
+      const firstStory = { stage, projectId: stories[0]!.projectId, title: "Hanoi's rats", restStartedAt: null };
+      return deriveEpisodeJourney({ episode: { ...e, firstStory }, stories, activity }).now;
+    };
+    expect(alone('MAKING')).toMatchObject({ text: DOWN, trouble: true });
+    expect(alone('REST').trouble).toBeUndefined();
+    // A slot no story fills yet is waited for too.
+    const two = episode('NARRATING', { candidates: picks().slice(0, 2), stories: [waits(1, 5), waits(2, 5)] });
+    expect(deriveEpisodeJourney({ ...two, activity }).now.trouble).toBeUndefined();
+  });
+
+  it('reads one trouble from the stories held up, or none', () => {
+    for (const [why, stories, said] of [
+      ['one service, one time', [{ away: voice(5) }, { away: voice(5) }], DOWN],
+      ['one service, the soonest try', [{ away: voice(7) }, { away: voice(5) }], DOWN],
+      ['a story worked on again', [{ away: voice(5) }, { away: voice(5), working: true }], null],
+      ['only some of them', [{ away: voice(5) }, { away: null }], null],
+      ['a story not begun', [{ away: voice(5) }, null], null],
+      ['two different reasons', [{ away: voice(5) }, { away: away('The voice service is busy (HTTP 429)', 5) }], null],
+      ['nothing awaited', [], null],
+    ] as const)
+      expect(sharedTrouble(stories), why).toBe(said);
   });
 });
 
@@ -438,6 +509,34 @@ describe('the words', () => {
     expect(storiesWords([1, 2, 3], 3)).toBe('all 3 stories');
     expect(storiesWords([2], 3, false)).toBe('story 2');
     expect(storiesWords([1], 1)).toBe('the story');
+  });
+
+  it('names one story by its title, and counts more than one', () => {
+    const bounty = `The bounty ${'that paid for more snakes '.repeat(4)}`;
+    const titles: Record<number, string> = { 1: "Hanoi's rats", 2: "Rome's prices", 3: bounty, 4: ' ' };
+    for (const [ns, total, said] of [
+      [[1], 4, "“Hanoi's rats”"],
+      [[1, 2], 4, '2 of 4 stories'],
+      [[1, 2, 3], 4, '3 of 4 stories'],
+      [[1, 2, 3, 4], 4, 'all 4 stories'],
+      [[1], 1, 'the story'],
+      // No title yet: its number, as its own line says it.
+      [[4], 4, 'story 4'],
+      [[5], 5, 'story 5'],
+    ] as const)
+      expect(storiesNamed(ns, total, (n) => titles[n]), said).toBe(said);
+    // A long title stays one a phone can show: cut like every quoted title.
+    const long = storiesNamed([3], 4, (n) => titles[n]);
+    expect(long).toMatch(/^“The bounty that .*…”$/);
+    expect(long.length).toBeLessThanOrEqual(62);
+  });
+
+  it('never calls one story by a number where it has a title', () => {
+    const said = [ANIMATING_STORY_2, WRITING_2_AND_3].flatMap((i) => {
+      const { now } = deriveEpisodeJourney(i);
+      return [now.sentence, now.more ?? ''];
+    });
+    for (const s of said) expect(s).not.toMatch(/\bstor(y|ies) \d/i);
   });
 
   it('rounds the time left so it never reads as exact, and says nothing without an estimate', () => {

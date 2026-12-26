@@ -6,6 +6,9 @@ import {
   VISUAL_COST_BASIS_LABELS,
   VISUAL_TREATMENT_LABELS,
   VISUAL_TREATMENT_TONES,
+  findingSaid,
+  putRightFirst,
+  shotsWords,
   type ApproachSummaryView,
   type EditorialAction,
   type StoryboardSummaryView,
@@ -53,14 +56,18 @@ export function OverviewTab({ version: v, versions, approach, onVersion }: { ver
         <Stat label="Shots" value={String(v.shotCount)} hint={`average ${secondsText(v.rhythm.averageShotMs)}`} />
         <Stat label="Beats" value={String(v.beatCount)} />
         <Stat label="Estimated visual cost" value={<span data-overview-cost>{rollupText(v.costs)}</span>} hint={`${v.costs.basis ? VISUAL_COST_BASIS_LABELS[v.costs.basis] : '—'} · a forecast, never spend · actual cost: none yet, no assets`} />
-        <Stat label="QA" value={`${live.blocking} blocking · ${live.warnings} to check`} hint={live.blocking ? 'Blocking findings stop approval' : 'Nothing blocks approval'} />
+        <Stat
+          label="Checks"
+          value={live.blocking ? putRightFirst(live.blocking) : 'Nothing stops approval'}
+          hint={live.warnings ? `${live.warnings} ${live.blocking ? 'more ' : ''}to look at` : undefined}
+        />
         <Stat
           label="Approval"
           value={
             <span className="inline-flex flex-wrap items-center gap-1">
               <StoryboardStatusBadge status={v.status} />
               {stale.map((f) => (
-                <ToneChip key={`${f.kind}:${f.ref ?? ''}`} tone={f.severity === 'BLOCKING' ? 'DANGER' : 'WARNING'} title={f.detail}>
+                <ToneChip key={`${f.kind}:${f.ref ?? ''}`} tone={f.severity === 'BLOCKING' ? 'DANGER' : 'WARNING'} title={findingSaid(f).what}>
                   {STORYBOARD_FINDING_LABELS[f.kind]}
                 </ToneChip>
               ))}
@@ -68,7 +75,7 @@ export function OverviewTab({ version: v, versions, approach, onVersion }: { ver
           }
           hint={decidedText(v) ? `${decidedText(v)}${v.decidedAt ? ` · ${formatDate(v.decidedAt)}` : ''}` : 'never approved automatically'}
         />
-        <Stat label="Evidence" value={`${v.evidenceCoverage.traced}/${v.evidenceCoverage.factualShots} factual shots traced`} hint={v.evidenceCoverage.untraced.length ? `untraced: ${v.evidenceCoverage.untraced.join(', ')}` : 'every factual shot traceable to a source'} />
+        <Stat label="Evidence" value={`${v.evidenceCoverage.traced}/${v.evidenceCoverage.factualShots} factual shots traced`} hint={v.evidenceCoverage.untraced.length ? `untraced: ${shotsWords(v.evidenceCoverage.untraced)}` : 'every factual shot traceable to a source'} />
         <Stat label="Narration" value={<NarrationApprovalBadge approval={v.narration.approval} />} hint={`run ${v.narration.runNumber}, assembly v${v.narration.assemblyVersion} · takes ${takes.approved}/${takes.total} approved`} />
         <Stat label="Approach" value={`${v.approach} — ${VISUAL_APPROACH_LABELS[v.approach]}`} />
         <Stat label="Continuity" value={`${v.continuity.length} subject${v.continuity.length === 1 ? '' : 's'}`} hint={needingReference ? `${needingReference} need a reference asset` : undefined} />

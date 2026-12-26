@@ -34,6 +34,8 @@ export interface AppContainer {
   scripts: ScriptEditing;
   /** Narration: voice runs, takes, decisions, pronunciations, profiles. */
   voice: VoiceService;
+  /** How names are said: the Autopilot's pass over an episode's names, and the owner's tap for suggestions (KI-993). */
+  pronunciations: PronunciationPass;
   /** Storyboards: planning requests, versions, edits, decisions, the visual profile library. */
   storyboards: StoryboardService;
   /** Animated renders of approved storyboard versions: estimates, confirmed renders, their reports. */
@@ -318,7 +320,8 @@ export function createContainer(
   const packager = new Packager({ db, providers, logger, costumeModels, ...(env.PACKAGER_MODEL ? { model: env.PACKAGER_MODEL } : {}) });
   const youtube = overrides.youtube ?? (env.YOUTUBE_CLIENT_ID && env.YOUTUBE_CLIENT_SECRET ? new YouTubeClient({ clientId: env.YOUTUBE_CLIENT_ID, clientSecret: env.YOUTUBE_CLIENT_SECRET }) : null);
   const publisher = new Publisher({ db, providers, packager, videoCapUsd: env.STUDIO_MAX_VIDEO_COST_USD, key: tokenKey(env), youtube, logger });
-  // Before a member of an anthology episode is narrated, its names are decided in one call (a single film never runs it).
+  // Before a member of an anthology episode is narrated, its names are decided in one call (a single film never runs
+  // it); on the voice page its owner asks for the same with a tap, for any project.
   const pronunciations = new PronunciationPass({ db, providers, voice, logger, ...(env.JUDGE_MODEL ? { model: env.JUDGE_MODEL } : {}) });
   // The EpisodeDirector and the Autopilot nudge each other: the Director is made after the Autopilot, so the
   // Autopilot's nudge reads it late (nothing nudges before the container is returned).
@@ -416,6 +419,7 @@ export function createContainer(
     runner,
     scripts: new ScriptEditing(db),
     voice,
+    pronunciations,
     storyboards,
     animation,
     judge,

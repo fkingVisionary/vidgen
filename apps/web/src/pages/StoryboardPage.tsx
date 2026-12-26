@@ -108,7 +108,7 @@ export function StoryboardPage() {
     costs: 'Costs',
     evidence: 'Evidence',
     continuity: v ? `Continuity (${v.continuity.length})` : 'Continuity',
-    qa: live ? `QA (${live.blocking} blocking, ${live.warnings} to check)` : 'QA',
+    qa: live ? `Checks (${live.blocking} to put right, ${live.warnings} to look at)` : 'Checks',
   };
 
   const page = (
@@ -168,7 +168,7 @@ export function StoryboardPage() {
             {tab === 'costs' && <CostsTab key={v.version} version={v} ctx={ctx} />}
             {tab === 'evidence' && <EvidenceTab version={v} onOpenShot={openShot} />}
             {tab === 'continuity' && <ContinuityTab key={v.version} version={v} ctx={ctx} onOpenShot={openShot} />}
-            {tab === 'qa' && <QaTab version={v} replan={view.editorial.regenerateBeats} />}
+            {tab === 'qa' && <QaTab version={v} replan={view.editorial.regenerateBeats} onOpenShot={openShot} />}
           </div>
         </>
       ) : (

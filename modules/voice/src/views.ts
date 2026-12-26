@@ -6,7 +6,9 @@ import {
   VoiceScope,
   chosenRun,
   estimateCost,
+  resolveEnqueue,
   runTakes,
+  usdToMicros,
   type CostBasis,
   type JobView,
   type NarrationRunView,
@@ -23,6 +25,7 @@ import {
   type VoiceProfileHistoryView,
   type VoiceProfileLibraryView,
   type VoiceProfileUseView,
+  type VoiceRetryView,
   type VoiceRunConfig,
   type VoiceRunSummaryView,
   type VoiceRunView,
@@ -40,6 +43,7 @@ import { withdrawnTerms, type LexiconEntry } from './pronunciation.ts';
 import { namesWithoutPhonemes, readAlignment, readPerformance, readQa, readSpans, staleChunk, takeStatus, takesWithOldReadings } from './runs.ts';
 import { liveRunQa, runNames } from './service.ts';
 import { approvedScript, loadScriptForVoice } from './script.ts';
+import { takesOfRetry } from './stage.ts';
 
 /**
  * The Voice page's read model, the profile library and a language
@@ -426,11 +430,50 @@ export async function loadNarrationSummary(deps: ProfileViewDeps, project: Pick<
   const takes = full && brief(full.id).takes;
   const ready = project.status === 'VOICE_REVIEW' && !!takes && takes.approved === takes.total;
   const oldNames = full && ready ? await partsWithOldNames(db, full.id, approved) : 0;
+  const retries = runs.length ? await voiceRetries(deps, project) : [];
   return {
     runs: runs.length,
     chosen: chosen ? { ...brief(chosen.run.id), reason: chosen.reason } : null,
     full: full ? { ...brief(full.id), ...(oldNames ? { oldNames } : {}) } : null,
+    ...(retries.length ? { retries } : {}),
   };
+}
+
+/** The newest stopped recordings of a project whose Retry is priced: an older one is seldom the one tried again. */
+const RETRIES_PRICED = 3;
+
+/**
+ * KI-993: what trying each stopped recording again costs, while the project stands where a recording may be tried
+ * again. The figure is the voice's price for exactly the parts the job would ask for (takesOfRetry: the stage's own
+ * rule, on the names' readings as they are now), rounded up to a cent, so it is never below what the parts cost. One
+ * thing can add to it, as to every price of a recording: a server restart in the middle of a request, after which that
+ * part is asked for again. A job the stage would refuse, or a voice with no price, has no figure.
+ */
+export async function voiceRetries(
+  deps: ProfileViewDeps,
+  project: Pick<Project, 'id' | 'status'>,
+): Promise<VoiceRetryView[]> {
+  const { db } = deps;
+  const { info } = deps.providers.voice;
+  if (project.status !== 'FAILED' && !resolveEnqueue(project.status, 'VOICE').ok) return [];
+  const stopped = await db.job.findMany({
+    where: { projectId: project.id, type: 'VOICE', status: { in: ['FAILED', 'CANCELLED'] } },
+    orderBy: { createdAt: 'desc' },
+    take: RETRIES_PRICED,
+    select: { id: true, input: true },
+  });
+  const priced: VoiceRetryView[] = [];
+  for (const job of stopped) {
+    const takes = await takesOfRetry(deps, project.id, job.input);
+    if (!takes) continue;
+    const costs = takes.map((t) =>
+      estimateCost(info.name, t.model, [{ unit: 'CHARACTERS', quantity: t.characters }], info.rates),
+    );
+    if (!info.mock && costs.some((c) => c.unpriced.length)) continue;
+    const micros = info.mock ? 0 : costs.reduce((n, c) => n + usdToMicros(c.costUsd), 0);
+    priced.push({ jobId: job.id, parts: takes.length, atMostUsd: Math.ceil(micros / 10_000) / 100, mock: info.mock });
+  }
+  return priced;
 }
 
 /** How many parts of a run still say a name the old way (takesWithOldReadings, as the Voice page and the gate do). */

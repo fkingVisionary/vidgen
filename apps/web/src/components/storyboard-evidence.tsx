@@ -6,6 +6,7 @@ import {
   DETAIL_BASIS_TONES,
   SHOT_CLAIM_ROLE_LABELS,
   STORYBOARD_LIMITS,
+  putRightFirst,
   type ContinuitySubjectView,
   type DetailBasis,
   type StoryboardClaimView,
@@ -346,26 +347,34 @@ function SubjectForm({ subject: c, ctx, onClose }: { subject: ContinuitySubjectV
 
 // ── QA ───────────────────────────────────────────────────────────────────────
 
-/** Every finding — blocking ones stop approval, warnings are for a person to check — live and as saved, the rhythm, and what code changed in the model's output. */
-export function QaTab({ version: v, replan }: { version: StoryboardVersionView; replan: EditorialAction }) {
+/** Every finding — what stops approval, and what is for a person to look at, each opening its shot (KI-993) — live and as saved, the rhythm, and what code changed in the model's output. */
+export function QaTab({
+  version: v,
+  replan,
+  onOpenShot,
+}: {
+  version: StoryboardVersionView;
+  replan: EditorialAction;
+  onOpenShot: (shotKey: string) => void;
+}) {
   const live = findingCounts(v.qa.live);
   const saved = findingCounts(v.qa.saved);
   return (
     <div className="space-y-6">
       <section className="space-y-2" data-qa-live>
         <h3 className="text-sm font-medium text-stone-800">
-          Now: {live.blocking} blocking, {live.warnings} to check
+          Now: {putRightFirst(live.blocking)}, {live.warnings} to look at
         </h3>
         <p className="text-xs text-stone-500">Judged again on every read, against the script, narration, verdicts, profile and prices as they are now: approval is for this version as it stands.</p>
         <FixBlockingFindings version={v} replan={replan} />
-        <StoryboardFindings findings={v.qa.live} />
+        <StoryboardFindings findings={v.qa.live} onOpenShot={onOpenShot} />
       </section>
       <details>
         <summary className="inline-flex min-h-6 cursor-pointer items-center text-xs text-stone-600 underline">
-          As saved: {saved.blocking} blocking, {saved.warnings} to check
+          As saved: {putRightFirst(saved.blocking)}, {saved.warnings} to look at
         </summary>
         <div className="mt-2">
-          <StoryboardFindings findings={v.qa.saved} />
+          <StoryboardFindings findings={v.qa.saved} onOpenShot={onOpenShot} />
         </div>
       </details>
       <section className="space-y-2" data-rhythm>

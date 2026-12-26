@@ -1,4 +1,4 @@
-import { STATUS_LABELS, STORYBOARD_FINDING_LABELS, type ProjectStatus, type StoryboardQaFinding } from '@docengine/core';
+import { STATUS_LABELS, findingWords, plainKeys, type ProjectStatus, type StoryboardQaFinding } from '@docengine/core';
 
 /**
  * Sentences of the storyboard that its owner reads on a phone (NS-11): why a request is refused, why a button is off.
@@ -6,25 +6,8 @@ import { STATUS_LABELS, STORYBOARD_FINDING_LABELS, type ProjectStatus, type Stor
  * does; never a key, a finding's code, a job type or a status code. Pure: the same facts, the same sentence.
  */
 
-/**
- * A key or a code inside a sentence, in words: "SH012" → "shot 12", "VB03" (or "beat VB03") → "beat 3",
- * "COMPETING_VERSIONS" → "competing versions".
- */
-export const plainKeys = (text: string): string =>
-  text
-    .replace(/\b(?:shot )?SH0*(\d+)\b/g, 'shot $1')
-    .replace(/\b(?:beat )?VB0*(\d+)\b/g, 'beat $1')
-    .replace(/\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/g, (code) => code.toLowerCase().replace(/_/g, ' '));
-
-/**
- * A finding as a refusal says it: where it is, what it is (its label, not its code), then what the check found. The
- * check's own detail starts with the key it is about ("SH012: …", "SH012 declares …"): that is said once, as "shot 12".
- */
-export function findingWords(f: Pick<StoryboardQaFinding, 'kind' | 'ref' | 'detail'>): string {
-  const label = STORYBOARD_FINDING_LABELS[f.kind] ?? plainKeys(f.kind);
-  const detail = f.ref && f.detail.startsWith(f.ref) ? f.detail.slice(f.ref.length).replace(/^[\s:]+/, '') : f.detail;
-  return `${f.ref ? `${plainKeys(f.ref)}, ` : ''}${label.charAt(0).toLowerCase()}${label.slice(1)}: ${plainKeys(detail)}`;
-}
+/** One copy with the web app, which says the same findings on the Storyboard page (KI-993). */
+export { findingWords, plainKeys };
 
 /** The blocking findings of a version in one clause: how many, and the first five in words. */
 export function blockingWords(blocking: readonly Pick<StoryboardQaFinding, 'kind' | 'ref' | 'detail'>[]): string {

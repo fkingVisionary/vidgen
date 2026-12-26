@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { PRONUNCIATION_PROPOSAL_WORDS, pronunciationProposalView, pronunciationSaying, pronunciationSureness } from './pronunciation-proposal.ts';
+import { ApprovePronunciationsInput } from './contracts/voice.ts';
+import {
+  PRONUNCIATION_PROPOSAL_WORDS,
+  SUGGESTIONS_FAILED,
+  isUndecidedName,
+  pronunciationProposalView,
+  pronunciationSaying,
+  pronunciationSureness,
+} from './pronunciation-proposal.ts';
 
 describe("the pronunciation pass's proposal on the voice page (KI-370)", () => {
   it('says how sure the pass was in words, never the number', () => {
@@ -23,6 +31,9 @@ describe("the pronunciation pass's proposal on the voice page (KI-370)", () => {
     expect(pronunciationSaying({ method: 'DEFAULT', pronunciation: null })).toBe('Say it as it is written');
     expect(pronunciationSaying({ method: 'ALIAS', pronunciation: ' dye-uh-KLEE-shun ' })).toBe('Say it like “dye-uh-KLEE-shun”');
     expect(pronunciationSaying({ method: 'IPA', pronunciation: 'ˈkɪpɐ ʊnt ˈvɪpɐˌtsaɪt' })).toBe('Say it as these sound letters show: ˈkɪpɐ ʊnt ˈvɪpɐˌtsaɪt');
+    expect(pronunciationSaying({ method: 'CMU', pronunciation: 'HH AA1 R L EH0 M' })).toBe(
+      'Say it as these sound letters show: HH AA1 R L EH0 M',
+    );
   });
 
   it('is the stored answer with its words, and nothing for an answer the owner could not use', () => {
@@ -41,5 +52,44 @@ describe("the pronunciation pass's proposal on the voice page (KI-370)", () => {
     expect(pronunciationProposalView(undefined)).toBeNull();
     expect(pronunciationProposalView({ method: 'ALIAS', pronunciation: '  ', confidence: 0.9, note: '' })).toBeNull();
     expect(pronunciationProposalView({ method: 'IPA', pronunciation: null, confidence: 0.9, note: '' })).toBeNull();
+  });
+});
+
+describe('several names at once (KI-993)', () => {
+  it('leaves to a person what they decided, flagged or saved, and leaves out a name the script no longer says', () => {
+    const name = { status: 'PENDING', updatedBy: null, withdrawn: null };
+    for (const [why, over, open] of [
+      ['nobody has touched it', {}, true],
+      ['no word about the script', { withdrawn: undefined }, true],
+      ['decided', { status: 'APPROVED', updatedBy: 'owner' }, false],
+      ['said as the script itself says', { status: 'APPROVED' }, false],
+      ['heard wrong', { status: 'FLAGGED', updatedBy: 'owner' }, false],
+      ['saved, not decided', { updatedBy: 'owner' }, false],
+      ['part of a longer name now', { withdrawn: 'Jan van Goyen' }, false],
+    ] as const) {
+      expect(isUndecidedName({ ...name, ...over }), why).toBe(open);
+    }
+  });
+
+  it('takes each name as the page showed it, and none without what is to be said', () => {
+    const id = '0195f000-0000-7000-8000-000000000001';
+    const read = (names: unknown) => ApprovePronunciationsInput.safeParse({ names });
+    expect(read([{ id, method: 'ALIAS', pronunciation: ' HAR-lem ' }]).data).toEqual({
+      names: [{ id, method: 'ALIAS', pronunciation: 'HAR-lem' }],
+    });
+    expect(read([{ id, method: 'DEFAULT', pronunciation: null }]).success).toBe(true);
+    for (const wrong of [
+      [],
+      [{ id, method: 'ALIAS', pronunciation: null }],
+      [{ id, method: 'IPA', pronunciation: '  ' }],
+      [{ id: 'Haarlem', method: 'DEFAULT', pronunciation: null }],
+    ]) {
+      expect(read(wrong).success, JSON.stringify(wrong)).toBe(false);
+    }
+  });
+
+  it('says a tap that got no suggestions in plain words, with the way on', () => {
+    expect(SUGGESTIONS_FAILED).toContain('nothing was decided. Try again in a minute, or decide each name yourself');
+    expect(SUGGESTIONS_FAILED).not.toMatch(/[A-Z]{3,}|HTTP|error/);
   });
 });

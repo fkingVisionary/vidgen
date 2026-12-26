@@ -5,12 +5,13 @@ import {
   NARRATION_APPROVAL_TONES,
   SHOT_REVIEW_STATE_LABELS,
   SHOT_REVIEW_STATE_TONES,
-  STORYBOARD_FINDING_LABELS,
   STORYBOARD_STATUS_LABELS,
   STORYBOARD_STATUS_TONES,
   VISUAL_TREATMENT_HELP,
   VISUAL_TREATMENT_LABELS,
   VISUAL_TREATMENT_TONES,
+  findingSaid,
+  findingShot,
   type Depiction,
   type EditorialAction,
   type LabelTone,
@@ -166,17 +167,48 @@ export function NarrationApprovalBadge({ approval }: { approval: NarrationApprov
 
 // ── Findings ─────────────────────────────────────────────────────────────────
 
-/** QA findings: blocking ones stop approval, warnings are for a person to check; each with what it is about. */
-export function StoryboardFindings({ findings, empty = 'Nothing flagged.' }: { findings: readonly StoryboardQaFinding[]; empty?: string }) {
+/**
+ * What the checks found: what stops an approval, and what is worth a look, each as a sentence and never a key or a code
+ * (KI-993: findingSaid, the words the server refuses with). `onOpenShot`: the shot it names opens on a tap; absent
+ * where the finding stands on that shot already.
+ */
+export function StoryboardFindings({
+  findings,
+  empty = 'Nothing flagged.',
+  onOpenShot,
+}: {
+  findings: readonly StoryboardQaFinding[];
+  empty?: string;
+  onOpenShot?: (shotKey: string) => void;
+}) {
   if (!findings.length) return <p className="text-xs text-emerald-700">{empty}</p>;
   return (
     <ul className="space-y-1 text-xs" data-findings>
-      {findings.map((f, i) => (
-        <li key={i} className={`break-words ${f.severity === 'BLOCKING' ? 'text-red-800' : 'text-amber-900'}`} data-finding={f.kind}>
-          <span className="font-semibold">{f.severity === 'BLOCKING' ? 'Blocks approval' : 'Check'}</span>
-          {f.ref ? ` · ${f.ref}` : ''} · {STORYBOARD_FINDING_LABELS[f.kind]} — {f.detail}
-        </li>
-      ))}
+      {findings.map((f, i) => {
+        const { where, what } = findingSaid(f);
+        const shot = findingShot(f);
+        return (
+          <li key={i} className={`break-words ${f.severity === 'BLOCKING' ? 'text-red-800' : 'text-amber-900'}`} data-finding={f.kind}>
+            <span className="font-semibold">{f.severity === 'BLOCKING' ? 'Put right first' : 'Check'}</span>
+            {' · '}
+            {where &&
+              (shot && onOpenShot ? (
+                <button
+                  type="button"
+                  onClick={() => onOpenShot(shot)}
+                  className="min-h-6 font-semibold underline underline-offset-2"
+                  data-open-shot={shot}
+                >
+                  {where}
+                </button>
+              ) : (
+                <span className="font-semibold">{where}</span>
+              ))}
+            {where && ': '}
+            {what}
+          </li>
+        );
+      })}
     </ul>
   );
 }

@@ -3,13 +3,17 @@ import {
   CHUNK_SECONDS,
   DEFAULT_VOICE_PROFILE_CONFIG,
   VOICE_ACCEPTANCE_EXPERIMENT,
+  SUGGESTIONS_FAILED,
+  pronunciationProposalView,
   takesToHearText,
   wordsForSeconds,
   type EffectiveVoiceConfig,
   type ProjectDetailView,
   type VoiceChunkView,
   type VoiceConfigOverrides,
+  type VoiceNamesView,
   type VoicePlanView,
+  type VoicePronunciationView,
   type VoiceQaFinding,
   type VoiceRunView,
   type VoiceSettingDescriptor,
@@ -25,6 +29,8 @@ import { ELEVENLABS_MODELS } from '../../../packages/providers/src/elevenlabs/mo
 import { ELEVENLABS_SETTINGS } from '../../../packages/providers/src/elevenlabs/settings.ts';
 import { sentVoiceSettings } from '../../../packages/providers/src/voice-settings.ts';
 import type { AskFirst } from './components/ask-first.tsx';
+import { ApiError } from './api.ts';
+import { setDisplayCurrency } from './format.ts';
 import { Gate, RecordCard, VoicePage } from './pages/VoicePage.tsx';
 import {
   CHUNK_SIZES,
@@ -53,6 +59,9 @@ import {
   productionRefusal,
   profileLabel,
   pruneOverrides,
+  namesHelp,
+  plainSaying,
+  plainStart,
   recordCard,
   recordPlanKey,
   recordRequest,
@@ -64,6 +73,9 @@ import {
   settingProblem,
   sizeLabel,
   splitFindings,
+  suggestError,
+  suggestedText,
+  approvedText,
   takeCostText,
   takeLabels,
   takesEstimate,
@@ -577,6 +589,184 @@ describe('reviewing a run', () => {
   });
 });
 
+/** A name on the voice page: detected and undecided, with the suggestion given. */
+const nameRow = (
+  term: string,
+  suggestion: [method: 'DEFAULT' | 'ALIAS' | 'IPA', pronunciation: string | null] | null = null,
+  over: Partial<VoicePronunciationView> = {},
+): VoicePronunciationView => ({
+  id: `id-${term}`,
+  term,
+  kind: 'NAME',
+  method: 'DEFAULT',
+  pronunciation: null,
+  status: 'PENDING',
+  source: 'DETECTED',
+  hint: null,
+  notes: null,
+  updatedBy: null,
+  updatedAt: '2026-12-26T00:00:00.000Z',
+  withdrawn: null,
+  proposal: pronunciationProposalView(
+    suggestion && { method: suggestion[0], pronunciation: suggestion[1], confidence: 0.9, note: 'A town.' },
+  ),
+  ...over,
+});
+const askable = (without: number, over: Partial<VoiceNamesView> = {}): VoiceNamesView => ({
+  without,
+  asks: without,
+  estimateUsd: 0.05,
+  mock: false,
+  approves: false,
+  onItsWay: false,
+  failed: false,
+  unanswered: [],
+  ...over,
+});
+
+describe('how names are said: suggestions, and several names at once (KI-993)', () => {
+  const ALKMAAR = nameRow('Alkmaar', ['DEFAULT', null]);
+  const HAARLEM = nameRow('Haarlem', ['ALIAS', 'HAR-lem']);
+  const label = (rows: VoicePronunciationView[], names: VoiceNamesView | null) =>
+    namesHelp({ pronunciations: rows, names }).ask?.label ?? null;
+  const [A, B, C] = [nameRow('Alkmaar'), nameRow('Haarlem'), nameRow('Thijs')];
+
+  it('offers suggestions while an undecided name has none, with the price the server gives on the button', () => {
+    expect(label([A, B], askable(2))).toBe('Suggest how to say them (about $0.05)');
+    // The figure is the server's own, never one of this page's.
+    expect(label([A, B], askable(2, { estimateUsd: 0.07 }))).toBe('Suggest how to say them (about $0.07)');
+    expect(label([A], askable(1))).toBe('Suggest how to say it (about $0.05)');
+    expect(label([ALKMAAR, B, C], askable(2))).toBe('Suggest how to say the other 2 (about $0.05)');
+    expect(label([ALKMAAR, HAARLEM, C], askable(1))).toBe('Suggest how to say the other one (about $0.05)');
+    // One call takes 40 names: a longer list is asked about in parts, each with its price.
+    expect(label([A, B, C], askable(57, { asks: 40 }))).toBe('Suggest how to say 40 of them (about $0.05)');
+    expect(label([A, B], askable(2, { mock: true, estimateUsd: 0 }))).toBe(
+      'Suggest how to say them (practice: it costs nothing)',
+    );
+    // Nothing to ask for: every one has a suggestion, they are on their way, or the server offers none here.
+    expect(label([ALKMAAR, HAARLEM], askable(0))).toBeNull();
+    expect(label([A, B], askable(2, { onItsWay: true }))).toBeNull();
+    expect(label([A, B], null)).toBeNull();
+  });
+
+  it("writes the price in the owner's own currency too, where a rate is set", () => {
+    setDisplayCurrency({ currency: 'AUD', rate: 1.5 });
+    try {
+      expect(label([A, B], askable(2))).toBe('Suggest how to say them (about $0.05, about A$0.08)');
+    } finally {
+      setDisplayCurrency(null);
+    }
+  });
+
+  it('says what the tap will do: only suggest at Manual, decide the sure ones where the channel does so itself', () => {
+    const note = (approves: boolean) => namesHelp({ pronunciations: [A], names: askable(1, { approves }) }).ask?.note;
+    expect(note(false)).toBe('You get a suggestion beside each name. Nothing is decided until you tap.');
+    expect(note(true)).toMatch(/^The names it is sure of are decided at once; each of the others gets a suggestion/);
+  });
+
+  it('says that they are on their way, that a tap failed, or which names got nothing, each with the way on', () => {
+    const status = (over: Partial<VoiceNamesView>) =>
+      namesHelp({ pronunciations: [A, B], names: askable(2, over) }).status;
+    expect(status({})).toBeNull();
+    expect(status({ onItsWay: true, failed: true })).toMatch(/^Suggestions are on their way\./);
+    expect(status({ failed: true })).toBe(SUGGESTIONS_FAILED);
+    expect(SUGGESTIONS_FAILED).toMatch(/nothing was decided\. Try again in a minute, or decide each name yourself/);
+    expect(status({ unanswered: ['Haarlem'] })).toBe(
+      'No suggestion came back for “Haarlem”: decide it yourself below.',
+    );
+    expect(status({ unanswered: ['A', 'B'] })).toBe(
+      'No suggestion came back for “A” and “B”: decide them yourself below.',
+    );
+    expect(status({ unanswered: ['A', 'B', 'C', 'D', 'E'] })).toContain('for “A”, “B”, “C” and 2 more:');
+  });
+
+  it('takes every suggestion shown with one tap, from two on, and exactly those', () => {
+    const { useAll, asWritten } = namesHelp({
+      pronunciations: [
+        ALKMAAR,
+        HAARLEM,
+        C,
+        // Decided, flagged, being decided or no longer in the script: a tap for several leaves them alone.
+        nameRow('Tulp', ['ALIAS', 'tulp'], { status: 'APPROVED', updatedBy: 'owner' }),
+        nameRow('Delft', ['ALIAS', 'delft'], { status: 'FLAGGED', updatedBy: 'owner' }),
+        nameRow('Leiden', ['ALIAS', 'LY-den'], { updatedBy: 'owner' }),
+        nameRow('Meet Thijs', ['ALIAS', 'tice'], { withdrawn: 'Thijs' }),
+      ],
+      names: askable(1),
+    });
+    expect(useAll).toEqual({
+      label: 'Use all 2 suggestions',
+      names: [
+        { id: 'id-Alkmaar', method: 'DEFAULT', pronunciation: null },
+        { id: 'id-Haarlem', method: 'ALIAS', pronunciation: 'HAR-lem' },
+      ],
+      says: [
+        { term: 'Alkmaar', saying: 'Say it as it is written' },
+        { term: 'Haarlem', saying: 'Say it like “HAR-lem”' },
+      ],
+    });
+    expect(asWritten).toMatchObject({
+      label: 'Say the other one as written',
+      names: [{ id: 'id-Thijs', method: 'DEFAULT', pronunciation: null }],
+    });
+    expect(namesHelp({ pronunciations: [ALKMAAR, C], names: askable(1) }).useAll).toBeNull();
+  });
+
+  it('says the names without a suggestion as they are written with one tap, also with no suggestion at all', () => {
+    const written = (rows: VoicePronunciationView[]) => namesHelp({ pronunciations: rows, names: null }).asWritten;
+    expect(written([A, B, C])).toMatchObject({ label: 'Say all 3 of them as written' });
+    expect(written([ALKMAAR, B, C])).toMatchObject({ label: 'Say the other 2 as written' });
+    expect(written([ALKMAAR, B, C])!.names.map((n) => n.id)).toEqual(['id-Haarlem', 'id-Thijs']);
+    // One name has its own Save, and names that all have a suggestion have theirs.
+    expect(written([A])).toBeNull();
+    expect(written([ALKMAAR, HAARLEM])).toBeNull();
+  });
+
+  it('says how many a tap decided, and leaves no doubt about a name that changed meanwhile', () => {
+    expect(approvedText({ approved: 3, changed: [] })).toBe('3 names are decided.');
+    expect(approvedText({ approved: 1, changed: ['Haarlem'] })).toBe(
+      '1 name is decided. “Haarlem” was changed meanwhile and is left as it is.',
+    );
+    expect(approvedText({ approved: 0, changed: ['A', 'B'] })).toBe(
+      'Nothing was changed. “A” and “B” were changed meanwhile and are left as they are.',
+    );
+    expect(suggestedText({ onItsWay: false, suggested: ['A'], approved: [] })).toBeNull();
+    expect(suggestedText({ onItsWay: false, suggested: [], approved: ['A', 'B'] })).toBe(
+      '2 names are decided: “A” and “B”.',
+    );
+  });
+
+  it("a tap that failed says the server's sentence, or what is so when no answer came", () => {
+    expect(suggestError(new ApiError(503, SUGGESTIONS_FAILED, null))).toBe(SUGGESTIONS_FAILED);
+    for (const lost of [new TypeError('Failed to fetch'), new ApiError(504, 'HTTP 504', null)]) {
+      expect(suggestError(lost)).toMatch(/^The answer did not reach this page\. .* nothing is paid for twice\. /);
+    }
+  });
+
+  it('decides one name the plain way: as it is written while the box is empty, else as the owner writes it', () => {
+    const decided = { status: 'APPROVED' as const };
+    const alias = { method: 'ALIAS' as const, pronunciation: 'HAR-lem' };
+    const ipa = { method: 'IPA' as const, pronunciation: 'ˈhaːrlɛm' };
+    const written = { method: 'DEFAULT', pronunciation: null, ...decided };
+    const table: [string, Partial<VoicePronunciationView>, string, string, unknown][] = [
+      ['new, box empty', {}, '', 'Say it as it is written', written],
+      ['new, written', {}, ' HAR-lem ', 'Say it like “HAR-lem”', { ...alias, ...decided }],
+      ['decided, as it is', { ...alias, ...decided }, 'HAR-lem', 'Say it like “HAR-lem”', null],
+      ['decided, cleared', { ...alias, ...decided }, '', 'Say it as it is written', written],
+      ['heard wrong', { ...alias, status: 'FLAGGED' }, 'HAR-lem', 'Say it like “HAR-lem”', { ...alias, ...decided }],
+      // Sound letters are never lost by an empty box: only what is written there replaces them.
+      ['sound letters, decided', { ...ipa, ...decided }, '', 'Say it as these sound letters show: ˈhaːrlɛm', null],
+      ['sound letters, to check', ipa, '', 'Say it as these sound letters show: ˈhaːrlɛm', { ...ipa, ...decided }],
+      ['sound letters, replaced', { ...ipa, ...decided }, 'HAR-lem', 'Say it like “HAR-lem”', { ...alias, ...decided }],
+    ];
+    for (const [what, over, text, says, input] of table) {
+      expect(plainSaying(nameRow('Haarlem', null, over), text), what).toEqual({ says, input });
+    }
+    expect(plainStart(alias)).toBe('HAR-lem');
+    expect(plainStart(ipa)).toBe('');
+  });
+});
+
 describe('the Voice page of a part of an episode, and a link to the whole recording (KI-975)', () => {
   afterEach(() => vi.unstubAllGlobals());
 
@@ -1067,6 +1257,52 @@ describe('the Voice page of a part of an episode, and a link to the whole record
       const only = page('EPISODE_STORY', LINK, over).html;
       expect(only).not.toContain('data-record-aside');
       expect(only.match(/<button [^>]*data-record-all="true">/)![0]).toMatch(/bg-sky-700/);
+    }
+  });
+
+  it('the names: one button for suggestions with its price, the plain way first, the alphabets folded (KI-993)', () => {
+    const rows = [nameRow('Alkmaar'), nameRow('Haarlem', null, { method: 'IPA', pronunciation: 'ˈhaːrlɛm' })];
+    const names = askable(2);
+    const { html } = page('EPISODE_STORY', '?tab=pronunciation', { view: { pronunciations: rows, names } });
+    expect(html.match(/data-suggest-names/g)).toHaveLength(1);
+    expect(html).toMatch(/<button [^>]*min-h-11[^>]*data-suggest-names="true">Suggest how to say them \(about /);
+    expect(html).toContain('>Suggest how to say them (about $0.05)</button>');
+    expect(html).toContain('>Say all 2 of them as written</button>');
+    // Each name: the voice's own reading, the box, Save; everything it could be given before is under one tap.
+    const [alkmaar, haarlem] = html.split('data-pronunciation="').slice(1) as [string, string];
+    const parts = ['Say it as it is written', 'aria-label="Say Alkmaar like"', '>Save</button>', '<details'];
+    const inOrder = parts.map((x) => alkmaar.indexOf(x));
+    expect(inOrder).toEqual([...inOrder].sort((a, b) => a - b));
+    expect(inOrder.every((at) => at >= 0)).toBe(true);
+    expect(alkmaar).toContain('<summary class="inline-flex min-h-11');
+    expect(alkmaar).toContain('>More ways to say it</summary>');
+    for (const way of ['Phonemes (IPA)', 'Phonemes (CMU Arpabet)', 'Heard wrong']) {
+      expect(alkmaar.indexOf(way), way).toBeGreaterThan(alkmaar.indexOf('<details'));
+    }
+    expect(alkmaar).toContain('aria-label="How Alkmaar is said"');
+    expect(alkmaar).toContain('aria-label="Status of Alkmaar"');
+    // A name said by sound letters shows them, and its box for them is open.
+    expect(haarlem).toContain('Say it as these sound letters show: ˈhaːrlɛm');
+    expect(haarlem).toMatch(/<details open=""/);
+  });
+
+  it('the record card: the suggestions beside "Decide the names", taken with one tap that counts them (KI-993)', () => {
+    const blocked = 'Decide the pronunciation list before generating the whole narration: Alkmaar, Haarlem';
+    const waits = plan({ blocked, unresolvedPronunciations: ['Alkmaar', 'Haarlem'] });
+    const card = (rows: VoicePronunciationView[]) => {
+      const { html } = page('EPISODE_STORY', LINK, { plan: waits, view: { pronunciations: rows } });
+      return html.slice(html.indexOf('data-record-card'), html.indexOf('role="tablist"'));
+    };
+    const both = card([nameRow('Alkmaar', ['DEFAULT', null]), nameRow('Haarlem', ['ALIAS', 'HAR-lem'])]);
+    expect(both).toContain('Decide the names ↓</button>');
+    expect(both).toMatch(/<button [^>]*data-decide-names="2">Use all 2 suggestions<\/button>/);
+    expect(both).toContain('Alkmaar</span>: Say it as it is written');
+    expect(both).toContain('Haarlem</span>: Say it like “HAR-lem”');
+    // With one suggestion or none the names are decided on their own tab.
+    for (const haarlem of [nameRow('Haarlem', ['ALIAS', 'HAR-lem']), nameRow('Haarlem')]) {
+      const rows = [nameRow('Alkmaar'), haarlem];
+      expect(card(rows)).toContain('Decide the names ↓</button>');
+      expect(card(rows)).not.toContain('data-decide-names');
     }
   });
 

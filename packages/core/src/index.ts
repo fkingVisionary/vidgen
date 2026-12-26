@@ -42,6 +42,7 @@ export * from './views.ts';
 export * from './voice-views.ts';
 export * from './pronunciation-proposal.ts';
 export * from './storyboard-views.ts';
+export * from './storyboard-words.ts';
 export * from './production-progress.ts';
 export * from './journey.ts';
 export * from './attention.ts';

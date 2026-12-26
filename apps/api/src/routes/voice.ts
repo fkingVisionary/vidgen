@@ -1,26 +1,37 @@
 import {
+  ApprovePronunciationsInput,
   CreateVoiceProfileFamilyInput,
   CreateVoiceRunInput,
   DecideVoiceGenerationInput,
   DuplicateVoiceProfileInput,
+  isUndecidedName,
   NewVoiceProfileVersionInput,
   PlanVoiceRunInput,
   pronunciationProposalView,
   RegenerateVoiceInput,
   SaveRunAsProfileInput,
+  SUGGESTIONS_FAILED,
   UpdatePronunciationInput,
   UpdateVoiceProfileFamilyInput,
   VoiceExperimentInput,
   VoiceSelectionInput,
+  type ApprovedNamesView,
   type NarrationTimelineView,
+  type SuggestedNamesView,
   type VoiceConfigOverrides,
   type VoiceProductionView,
   type VoiceProfileHistoryView,
   type VoiceProfileLibraryView,
+  type VoicePronunciationView,
   type VoiceView,
 } from '@docengine/core';
-import { pronunciationProposals } from '@docengine/judge';
-import { ConflictError, NotFoundError } from '@docengine/pipeline';
+import {
+  PRONUNCIATION_BATCH,
+  PRONUNCIATION_ESTIMATE_USD,
+  pronunciationSuggestions,
+  suggestsOnly,
+} from '@docengine/judge';
+import { ConflictError, DomainError, NotFoundError } from '@docengine/pipeline';
 import { loadProduction, loadProfileHistory, loadProfileLibrary, loadVoiceView, parseClock } from '@docengine/voice';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -75,14 +86,43 @@ export async function voiceRoutes(app: FastifyInstance, c: AppContainer): Promis
     if (!c.realStages.includes('VOICE')) throw new ConflictError('The voice stage needs a real script stage here (AI_PROVIDER=anthropic): there is no script to narrate');
   };
 
+  const viewing = {
+    db: c.db,
+    providers: c.providers,
+    confirmCharacters: c.env.VOICE_CONFIRM_CHARACTERS,
+    toJobView: toJobView as never,
+  };
+
   app.get('/api/projects/:id/voice', async (req): Promise<VoiceView> => {
     const project = await requireProject(req.params);
     const q = RunQuery.parse(req.query ?? {});
-    const view = await loadVoiceView({ db: c.db, providers: c.providers, confirmCharacters: c.env.VOICE_CONFIRM_CHARACTERS, toJobView: toJobView as never }, project, q.run);
-    // Beside each name the pronunciation pass left for the owner (an episode's member), what it proposed (KI-370).
-    const proposals = await pronunciationProposals(c.db, project.id, project.masterLanguage);
-    if (!proposals.size) return view;
-    return { ...view, pronunciations: view.pronunciations.map((p) => ({ ...p, proposal: p.status === 'APPROVED' ? null : pronunciationProposalView(proposals.get(p.term)) })) };
+    const view = await loadVoiceView(viewing, project, q.run);
+    if (!view.pronunciations.some((p) => p.status !== 'APPROVED')) return view;
+    // Beside each name the pronunciation pass left or suggested, what it proposed (KI-370), and what a tap for the
+    // suggestions that are missing would do (KI-993).
+    const open = view.pronunciations.filter(isUndecidedName).map((p) => p.term);
+    const s = await pronunciationSuggestions(c.db, project.id, project.masterLanguage, open);
+    const beside = (p: VoicePronunciationView) => ({
+      ...p,
+      proposal: p.status === 'APPROVED' ? null : pronunciationProposalView(s.proposals.get(p.term)),
+    });
+    const pronunciations = s.proposals.size ? view.pronunciations.map(beside) : view.pronunciations;
+    if (!open.length || !c.realStages.includes('VOICE')) return { ...view, pronunciations };
+    const { mock } = c.providers.ai.info;
+    return {
+      ...view,
+      pronunciations,
+      names: {
+        without: s.wanted.length,
+        asks: Math.min(s.wanted.length, PRONUNCIATION_BATCH),
+        estimateUsd: mock ? 0 : PRONUNCIATION_ESTIMATE_USD,
+        mock,
+        approves: !(await suggestsOnly(c.db, project.id, c.env.AUTOPILOT_ENABLED)),
+        onItsWay: s.onItsWay,
+        failed: s.failed && s.wanted.length > 0,
+        unanswered: s.unanswered,
+      },
+    };
   });
 
   /** What a run would generate and cost (nothing is generated). */
@@ -131,6 +171,57 @@ export async function voiceRoutes(app: FastifyInstance, c: AppContainer): Promis
     const { id } = IdParams.parse(req.params);
     await c.voice.updatePronunciation(id, UpdatePronunciationInput.parse(req.body ?? {}), actorOf(req));
     return { ok: true };
+  });
+
+  /**
+   * KI-993: ask how the names nobody has decided are said (one small paid call, only on this tap; a second tap while it
+   * is out, or after its answer was lost, makes none). At L0 it only suggests. A call that failed changed nothing: 503,
+   * in words that say how to go on.
+   */
+  app.post('/api/projects/:id/voice/pronunciations/suggest', async (req): Promise<SuggestedNamesView> => {
+    const project = await requireProject(req.params);
+    requireReal();
+    const { pronunciations } = await loadVoiceView(viewing, project, undefined);
+    const open = pronunciations.filter(isUndecidedName).map((p) => p.term);
+    if (!open.length) throw new ConflictError('Every name is decided: there is nothing to suggest');
+    const r = await c.pronunciations.suggest(project.id, {
+      language: project.masterLanguage,
+      terms: open,
+      capUsd: c.env.STUDIO_MAX_VIDEO_COST_USD,
+      autopilot: c.env.AUTOPILOT_ENABLED,
+    });
+    const did = { called: r.called, approved: r.approved.length, failed: r.failed !== null };
+    const about = { actor: actorOf(req), projectId: project.id, names: open.length };
+    req.log.info({ ...about, ...did }, 'suggestions for how names are said asked for');
+    if (r.failed) throw new DomainError(SUGGESTIONS_FAILED, 503, 'SUGGESTIONS_UNAVAILABLE');
+    const { proposals } = await pronunciationSuggestions(c.db, project.id, project.masterLanguage, open);
+    const has = (term: string) => pronunciationProposalView(proposals.get(term)) !== null;
+    const suggested = open.filter((term) => !r.approved.includes(term) && has(term));
+    return { onItsWay: r.onItsWay === true, suggested, approved: r.approved };
+  });
+
+  /** KI-993: approve several names at once, each as the page showed it. Sent twice, it does no more than once. */
+  app.post('/api/projects/:id/voice/pronunciations/approve', async (req): Promise<ApprovedNamesView> => {
+    const project = await requireProject(req.params);
+    const { names } = ApprovePronunciationsInput.parse(req.body ?? {});
+    const known = await c.db.voicePronunciation.findMany({
+      where: { projectId: project.id, id: { in: names.map((n) => n.id) } },
+      select: { id: true },
+    });
+    const stranger = names.find((n) => !known.some((k) => k.id === n.id));
+    if (stranger) throw new NotFoundError('Pronunciation', stranger.id);
+    const done: ApprovedNamesView = { approved: 0, changed: [] };
+    for (const n of names) {
+      const pronunciation = n.method === 'DEFAULT' ? null : n.pronunciation;
+      const input = { method: n.method, pronunciation, status: 'APPROVED' as const };
+      const written = await c.voice.updatePronunciation(n.id, input, actorOf(req), { onlyIfUndecided: true });
+      const now = written ? null : await c.db.voicePronunciation.findUniqueOrThrow({ where: { id: n.id } });
+      // Not written: somebody decided it since the page was read, or this same tap did (its answer was lost).
+      const same = now?.status === 'APPROVED' && now.method === n.method && now.pronunciation === pronunciation;
+      if (now && !same) done.changed.push(now.term);
+      else done.approved += 1;
+    }
+    return done;
   });
 
   /** The profile library, with what a form needs for the configured provider (archived profiles with ?archived=true). */
