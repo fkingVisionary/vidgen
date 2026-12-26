@@ -332,7 +332,7 @@ describe("an episode's cards (V3)", () => {
       detail: null,
       since: ago(4),
       code: null,
-      actions: [link('OPEN', 'Read and approve the lines', `/projects/${FRAME}/script`)],
+      actions: [link('OPEN', 'Read the lines', `/projects/${FRAME}/script`)],
       mock: false,
     });
     const voice = episodeCard(episode(frameHold('frame-voice', "The frame's script v1 for running order v1 is approved and waits to be voiced (at L0 nothing voices it on its own): have the presenter's lines voiced on /x (only part of them is voiced so far), then approve their narration")))!;

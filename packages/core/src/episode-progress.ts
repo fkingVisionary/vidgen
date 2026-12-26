@@ -133,7 +133,8 @@ export const EPISODE_PROGRESS_WORDS = {
     },
     /** KI-968: under a failed animation: which button goes on from what is paid (a new render starts over). */
     retryRender:
-      'Tap “Retry” on the failed render there: that goes on from what is already paid for. A new render pays for its planning again.',
+      'Tap “Retry” on the failed render there: that goes on from what is already paid for, unless the studio was ' +
+      'updated since (then its planning is paid again). A new render pays for its planning again.',
     /** KI-970: the same under a failed narration: one made anew on the Voice page buys every part of it again. */
     retryVoice:
       'Tap “Retry” on the failed narration there: that makes only the parts that are missing. ' +
@@ -209,8 +210,11 @@ export const EPISODE_PROGRESS_WORDS = {
     namesAction: 'Check the names',
     storyAction: 'Open the story',
     frameAction: "Open the presenter's parts",
-    /** L0-FRAME (KI-640): a frame hold's link to the frame's page where its step is done. */
-    frameStep: { SCRIPT: 'Read and approve the lines', VOICE: 'Have the lines voiced', VOICE_REVIEW: 'Listen and approve' } satisfies Record<FrameHoldStep, string>,
+    /**
+     * L0-FRAME (KI-640): a frame hold's link to the frame's page where its step is done. The lines are read there also
+     * where their checks found something to fix, and no approval is offered then (KI-974).
+     */
+    frameStep: { SCRIPT: 'Read the lines', VOICE: 'Have the lines voiced', VOICE_REVIEW: 'Listen and approve' } satisfies Record<FrameHoldStep, string>,
     /** KI-656: a story's step at L0 (`you`): the link to the story's page where it is done. */
     stepAction: { research: 'Open the research', story: 'Open the story', script: 'Open the script', voice: 'Open the narration', storyboard: 'Open the storyboard', animation: 'Open the animation' } satisfies Record<StoryStepPage, string>,
     /**

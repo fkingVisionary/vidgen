@@ -369,10 +369,10 @@ describe('an episode at L0 (L0-EP): the Director follows the owner, who makes ev
     page = await s.call<EpisodePageView>('GET', `/api/episodes/${ep.id}`);
     expect(page.openHold).toMatchObject({ kind: 'frame', code: 'frame-script', sentence: OWNER_HOLD_WORDS.frameScript, choices: [] });
     expect(page.progress.now).toEqual({ tone: 'YOU', sentence: 'Waiting for you: approve the presenter’s lines', more: EPISODE_PROGRESS_WORDS.now.heldFrameMore });
-    expect(page.progress.needsYou[0]).toMatchObject({ kind: 'HOLD', detail: OWNER_HOLD_WORDS.frameScript, href: `/projects/${frame}/script`, action: 'Read and approve the lines' });
+    expect(page.progress.needsYou[0]).toMatchObject({ kind: 'HOLD', detail: OWNER_HOLD_WORDS.frameScript, href: `/projects/${frame}/script`, action: 'Read the lines' });
     expect(page.progress.frame).toMatchObject({ state: 'YOU', doing: 'Waits for you: read and approve the script' });
     const card = ((await s.call<InboxView>('GET', '/api/inbox')).cards ?? []).find((c) => c.kind === 'EPISODE_HOLD' && c.subject.id === ep.id);
-    expect(card).toMatchObject({ label: 'Waiting for you: approve the presenter’s lines', sentence: OWNER_HOLD_WORDS.frameScript, actions: [{ key: 'OPEN', label: 'Read and approve the lines', href: `/projects/${frame}/script`, post: null }] });
+    expect(card).toMatchObject({ label: 'Waiting for you: approve the presenter’s lines', sentence: OWNER_HOLD_WORDS.frameScript, actions: [{ key: 'OPEN', label: 'Read the lines', href: `/projects/${frame}/script`, post: null }] });
 
     // The owner approves them on the frame's script page: the hold clears itself, and the episode asks for their narration.
     await s.c.projects.recordApproval(frame, { gate: 'SCRIPT', decision: 'APPROVED' }, 'admin');

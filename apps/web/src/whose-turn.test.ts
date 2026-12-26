@@ -98,7 +98,10 @@ describe('the tabs of a story that has to wait, or was sent back', () => {
   it('its Voice tab is not "ready to record" while its next step is a wait (KI-975)', () => {
     const waits = '>waits for its episode</span>';
     expect(bar('SCRIPT_APPROVED', { state: 'WAIT', doing: wait.ORDER })).toContain(waits);
-    expect(bar('SCRIPT_APPROVED', { state: 'YOU', doing: held, asks: 'HOLD' })).toContain(waits);
+    // On hold over it, the episode waits for the owner: the card says "Waits for you", and so does the tab.
+    const onHold = { state: 'YOU', doing: held, asks: 'HOLD' };
+    expect(bar('SCRIPT_APPROVED', onHold)).toContain('>waits for you</span>');
+    expect(bar('VOICE_COMPLETE', onHold)).toContain('>waits for you</span>');
     const own = { state: 'YOU', doing: 'Waits for you: have it voiced' };
     expect(bar('SCRIPT_APPROVED', own)).toContain('>ready to record</span>');
   });
@@ -127,12 +130,23 @@ describe('the tabs of a story that has to wait, or was sent back', () => {
 });
 
 describe('the approval of a script on the project page (KI-974)', () => {
-  const card = (script: object) => {
+  const reviewed = (script: object, kind: ProjectDetailView['kind'] = 'EPISODE_STORY') => {
     const gate = { gate: 'SCRIPT', onApprove: 'SCRIPT_APPROVED', onReject: 'SCRIPT_DRAFT' };
     const actions = { runnableJobs: [], startsPhase: null, rewindTargets: [], canApprove: true, gate };
-    const p = { ...project({ kind: 'EPISODE_STORY', status: 'SCRIPT_REVIEW', episode: EPISODE }), script, actions };
-    return drawn(createElement(NextActions, { project: p as unknown as ProjectDetailView }));
+    const p = { ...project({ kind, status: 'SCRIPT_REVIEW', episode: EPISODE }), script, actions };
+    return p as unknown as ProjectDetailView;
   };
+  const card = (script: object) => drawn(createElement(NextActions, { project: reviewed(script) }));
+
+  it.each(['EPISODE_STORY', 'EPISODE_FRAME'] as const)('the Script tab of %s says that it is to be fixed', (kind) => {
+    const tabs = (qualityPassed: boolean) => {
+      const script = { version: 2, status: 'IN_REVIEW', qualityPassed };
+      return drawn(createElement(ProjectNav, { project: reviewed(script, kind) }));
+    };
+    expect(tabs(false)).toContain('>to be fixed</span>');
+    expect(tabs(false)).not.toContain('approval needed');
+    expect(tabs(true)).toContain('>approval needed</span>');
+  });
 
   it('offers no approval that the server refuses: the way on is the script’s own page', () => {
     const failed = card({ version: 2, status: 'IN_REVIEW', qualityPassed: false });

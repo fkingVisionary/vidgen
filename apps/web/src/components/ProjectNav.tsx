@@ -1,7 +1,7 @@
 import { PROJECT_STATUSES, STORY_LIMITS, type ProjectDetailView, type ProjectStatus } from '@docengine/core';
 import { NavLink } from 'react-router';
 import { animationNote, hasAnimationPage } from '../animation-plan.ts';
-import { heldBackNote, stepPage, type NextStep } from '../next-step.ts';
+import { heldBackNote, scriptToFix, stepPage, type NextStep } from '../next-step.ts';
 import { useNextStep } from './NextStep.tsx';
 import { hasStoryboardPage, storyboardNote, workNote } from '../storyboard-plan.ts';
 import { BackToEpisode } from './episode/BackToEpisode.tsx';
@@ -53,7 +53,7 @@ function scriptNote(p: ProjectDetailView): string | null {
     case 'SCRIPT_DRAFT':
       return workNote(p, 'SCRIPT', 'writing…');
     case 'SCRIPT_REVIEW':
-      return 'approval needed';
+      return scriptToFix(p) ? 'to be fixed' : 'approval needed';
     default:
       return p.script ? `v${p.script.version}` : null;
   }

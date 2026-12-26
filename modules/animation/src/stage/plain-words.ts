@@ -186,9 +186,11 @@ const DENIED_WITH = new RegExp(
 );
 /**
  * The comma before the last thing denied with the writing. "No tie, jacket or badge" was left "no tie, jacket", which
- * asks for the jacket: it is "no tie or jacket" once the badge is cut.
+ * asks for the jacket: it is "no tie or jacket" once the badge is cut. Only where the list goes on to an "or": in "no
+ * hat, glasses, a badge on the lapel" the glasses are there, as the badge was.
  */
 const LAST_OF_LIST = /\s*,\s*(?=[\w-]+$)/;
+const ENDS_IN_OR = /(?:^|\s|,)(?:or|nor)\s|\//i;
 const DENIES_WRITING = new RegExp(`^(?:no|without)\\s+${DENIED}`, 'i');
 const NOTHING_WRITTEN = /\b(?:with\s+|and\s+)?nothing\s+(?:is\s+)?(?:written|printed)\b/gi;
 
@@ -341,13 +343,21 @@ const SIGN_SAYS = new RegExp(
     `(?=${CLAUSE_END}|\\s+${GOES_ON})`,
   'g',
 );
-/** "The sum 39 million", "an amount of $500": the figure goes, and the sum that somebody writes stays. */
-const SUM_SAID = new RegExp(
-  '(?<=\\b(?:sums?|amounts?|figures?|prices?|totals?))\\s+(?:of\\s+)?[$£€]?\\d[\\d.,]*(?<![.,])' +
-    '(?:\\s+(?:hundred|thousand|million|billion|per\\s?cent|dollars?|pounds?|crowns?|kronor|marks?|francs?|euros?))*' +
-    `(?=${CLAUSE_END}|\\s+${STOP})`,
+const SUM = '(?:sums?|amounts?|figures?|prices?|totals?)';
+const SUM_FIGURE =
+  '\\s+(?:of\\s+)?[$£€]?\\d[\\d.,]*(?<![.,])' +
+  '(?:\\s+(?:hundred|thousand|million|billion|per\\s?cent|dollars?|pounds?|crowns?|kronor|marks?|francs?|euros?))*';
+/**
+ * "A stack of banknotes with the figure 100, tied with string": all of it goes. Left "with the figure", the banknotes
+ * had somebody beside them.
+ */
+const WITH_SUM = new RegExp(
+  `(\\b(?:with|bearing|showing|displaying)\\s+)(?:(?:an?|the|its)\\s+)?${SUM}${SUM_FIGURE}${SAID_ON_IT}` +
+    `(?=${CLAUSE_END}|\\s+and\\s)`,
   'gi',
 );
+/** "The sum 39 million", "an amount of $500": the figure goes, and the sum that somebody writes stays. */
+const SUM_SAID = new RegExp(`(?<=\\b${SUM})${SUM_FIGURE}(?=${CLAUSE_END}|\\s+${STOP})`, 'gi');
 /** Letters are post, unless they are said to be painted on something ("gold letters across the window"). */
 const PAINTED_LETTERS = new RegExp(
   `(^|[,;(]\\s*|\\.\\s+|\\b(?:${HAS}|in\\s+))(${NOT_ING}{0,3}?)` +
@@ -407,10 +417,19 @@ const DICTATES_QUOTED = new RegExp(
     `(?:\\s*:)?\\s+)?(?:${SAYS}(?:\\s*:)?\\s+)?${QUOTES}${ON_IT}`,
   'gi',
 );
+/** Who gives somebody a name; anything else "by the …" is where he stands ("by the window", "by the quay"). */
+const NAMERS =
+  '(?:all|many|most|some|everyone|everybody|others|people|friends?|famil(?:y|ies)|relatives?|parents?|mother|father' +
+  '|brothers?|sisters?|children|kids|wife|husband|gang|crew|team|press|papers?|newspapers?|media|tabloids?|police' +
+  '|public|cops?|officers?|guards?|soldiers?|sailors?|neighbou?rs?|locals?|villagers?|colleagues?|workers?|prisoners?' +
+  '|inmates?|enem(?:y|ies)|rivals?|critics?|reporters?|journalists?|fans?|(?:wo)?men|boys?|girls?' +
+  '|(?:police|fisher|fire|gun|sea|country|towns)(?:wo)?men|\\w+(?:mates?|folk))';
 /** 'A man called "Red" by his friends': who calls him so goes with the name. */
 const CALLED = new RegExp(
   `\\s*\\b(?:called|nicknamed|dubbed|known\\s+as)\\s+${QUOTES}` +
-    `\\s+(?:by|among)\\s+(?:(?:all|most|some)\\s+(?:of\\s+)?)?(?:(?:the|his|her|its|their)\\s+)?(?!${STOP})${WORD}`,
+    '\\s+(?:by|among)\\s+(?:(?:all|most|some)\\s+(?:of\\s+)?)?(?:(?:the|his|her|its|their)\\s+)?' +
+    `(?:(?!${STOP})${WORD}\\s+){0,2}?${NAMERS}(?:\\s+and\\s+(?:${OWN}\\s+)?${NAMERS})?` +
+    `(?=${CLAUSE_END}|\\s+(?:${STOP}|${ARRANGED}))`,
   'gi',
 );
 /** A name for someone or something, in quotes and small letters: 'the "boss" of the gang'. */
@@ -556,7 +575,7 @@ function withoutDenials(text: string, cut: string[]): string {
     if (DENIES_WRITING.test(m[1]!)) return { put: m[0], skip: 0 };
     const { length } = nowhere(rest, true);
     cut.push(squeezed((m[2]! + rest.slice(0, length)).replace(/^[\s,]*(?:(?:or|and|nor)\s+)?/i, '')));
-    return { put: m[1]!.replace(LAST_OF_LIST, ' or '), skip: length };
+    return { put: ENDS_IN_OR.test(m[2]!) ? m[1]!.replace(LAST_OF_LIST, ' or ') : m[1]!, skip: length };
   });
   return replacedAll(second, DENIAL, (m, rest) => {
     const joined = m[1]!.toLowerCase().replace(/\s+/g, ' ');
@@ -688,7 +707,15 @@ function withoutDictated(text: string, cut: string[], of: WordsOf): string {
   for (const re of [DICTATES_CAPITALS, DICTATES_ON, DICTATES])
     out = out.replace(re, (all: string, at: number, whole: string) => said(all, whole.slice(0, at)));
   out = out.replace(PAGE_WRITTEN, gone);
-  for (const re of [WITH_WRITTEN, WITH_CAPITALS, CARRIES_CAPITALS, SIGN_SAYS, WITH_WRITING, PAINTED_LETTERS]) {
+  for (const re of [
+    WITH_WRITTEN,
+    WITH_CAPITALS,
+    CARRIES_CAPITALS,
+    SIGN_SAYS,
+    WITH_WRITING,
+    PAINTED_LETTERS,
+    WITH_SUM,
+  ]) {
     out = replacedAll(out, re, (m, rest) => {
       const joined = m[1] ?? '';
       const kept = { put: m[0], skip: 0 };

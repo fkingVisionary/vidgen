@@ -24,7 +24,7 @@ import {
 } from '@docengine/core';
 import type { Database } from '@docengine/database';
 import { FRAME_SCRIPT_STATUSES } from '@docengine/pipeline';
-import { SCRIPT_INCLUDE, blockingDetails, checkScript, compareDrafts, evidenceChanges, factIssuesOf, loadById, moneyUses, narrationBlocks, scopeFor, scriptNames, toDraft, uncertaintyOf, voicePlan, type LoadedScript, type ScriptDraft, type ScriptRow } from '@docengine/script';
+import { SCRIPT_INCLUDE, blockingDetails, checkScript, compareDrafts, evidenceChanges, factIssuesOf, loadById, moneyUses, narrationBlocks, passesNow, scopeFor, scriptNames, toDraft, uncertaintyOf, voicePlan, type LoadedScript, type ScriptDraft, type ScriptRow } from '@docengine/script';
 import { changeReport, deliveryMark, diagnose, directionLeaks } from '@docengine/writing';
 import { z } from 'zod';
 import { jobCost } from './research-views.ts';
@@ -55,9 +55,24 @@ function summary(row: { id: string; version: number; status: ScriptSummaryView['
   };
 }
 
-export async function loadScriptSummary(db: Database, projectId: string): Promise<ScriptSummaryView | null> {
-  const row = await db.script.findFirst({ where: { projectId }, orderBy: { version: 'desc' }, include: SUMMARY_INCLUDE });
-  return row ? summary(row) : null;
+/**
+ * The report of a version under review that failed by an older rule and passes today's, as its approval will find it
+ * (KI-974); null for any other, whose own stands.
+ */
+async function passedSince(
+  db: Database,
+  project: Project,
+  row: Pick<ScriptRow, 'id' | 'status' | 'storyId' | 'qualityPassed'>,
+): Promise<QualityReport | null> {
+  const failed = project.status === 'SCRIPT_REVIEW' && row.status === 'IN_REVIEW' && !row.qualityPassed;
+  return failed && row.storyId ? passesNow(db, row.id, row.storyId, project) : null;
+}
+
+export async function loadScriptSummary(db: Database, project: Project): Promise<ScriptSummaryView | null> {
+  const newest = { where: { projectId: project.id }, orderBy: { version: 'desc' }, include: SUMMARY_INCLUDE } as const;
+  const row = await db.script.findFirst(newest);
+  if (!row) return null;
+  return { ...summary(row), qualityPassed: row.qualityPassed || (await passedSince(db, project, row)) !== null };
 }
 
 /**
@@ -78,7 +93,8 @@ export function savedReport(raw: unknown): ReturnType<typeof QualityReport.safeP
 
 async function loadVersionView(db: Database, project: Project, row: ScriptRow & { story: { version: number } | null; revisionOf: { version: number } | null }): Promise<ScriptVersionView> {
   const { draft, content } = toDraft(row);
-  const report = savedReport(row.qualityReport);
+  const today = await passedSince(db, project, row);
+  const report = savedReport(today ?? row.qualityReport);
   const architecture = row.storyId ? await db.storyArchitecture.findUnique({ where: { id: row.storyId }, select: { content: true, dossierId: true } }) : null;
   const arch = architecture ? StoryArchitectureContentV2.safeParse(architecture.content) : null;
   const blocks = draft.sections.flatMap((s) => s.blocks);
@@ -107,6 +123,7 @@ async function loadVersionView(db: Database, project: Project, row: ScriptRow & 
   const plan = voicePlan(draft);
   return {
     ...summary(row),
+    qualityPassed: row.qualityPassed || today !== null,
     content,
     sections,
     // A version cut to a length was written to it, and what is made from it will be too (KI-972).
@@ -135,7 +152,7 @@ export async function loadScriptView(db: Database, project: Project, opts: { ver
   const script = full ? await loadVersionView(db, project, full) : null;
   const archContent = approved ? StoryArchitectureContentV2.safeParse(approved.content) : null;
   return {
-    scripts: rows.map(summary),
+    scripts: rows.map((r) => ({ ...summary(r), ...(r.id === script?.id && { qualityPassed: script.qualityPassed }) })),
     script,
     architecture: approved
       ? {

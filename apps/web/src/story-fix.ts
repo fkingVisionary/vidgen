@@ -178,6 +178,15 @@ export const storyApprovalGoes = (status: ProjectStatus): string =>
       `(${stepPrice('STORY_ARCHITECTURE')}) and your approval again.`
     : '';
 
+/**
+ * The same with the price of a new structure made from the approved one towards another angle: the project goes back to
+ * the review of its story, which the button named the price of and no more.
+ */
+export const structureApprovalGoes = (status: ProjectStatus): string =>
+  status === 'STORY_APPROVED'
+    ? ' The story is approved now: the new version goes back to review and needs your approval again.'
+    : '';
+
 export const STORY_FIX_WORDS = {
   /** Above the list, where the check is what failed. */
   why: {

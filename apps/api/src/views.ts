@@ -222,7 +222,7 @@ export async function loadProjectDetail(
     runtimes(db, [project.id]),
     db.researchDossier.findFirst({ where: { projectId: project.id }, orderBy: { version: 'desc' }, include: { _count: { select: { claims: true } } } }),
     loadStorySummary(db, project.id),
-    loadScriptSummary(db, project.id),
+    loadScriptSummary(db, project),
     storyboards.summary(project.id),
     loadNarrationSummary({ db, providers }, project),
     autopilot.state(project.id),

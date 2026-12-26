@@ -86,7 +86,7 @@ describe('the renders of the Animation page', () => {
       const html = drawn(createElement(RenderDetail, { render: render(1, { status: 'FAILED', assetId: null, videoUrl: null, checksPassed: null, costUsd: null, error }), channel: undefined }));
       return (/<p[^>]*data-render-error[^>]*>(.*?)<\/p>/s.exec(html)?.[1] ?? '').replace(/&#x27;/g, "'");
     };
-    const where = " Retry is on its failed job in the project's Jobs list, and reuses the planning and drawings already paid for. Rendering it again with the form above reuses the drawings, but pays for the planning again.";
+    const where = " Retry is on its failed job in the project's Jobs list, and reuses the planning and drawings already paid for, unless the studio was updated since: then the planning is paid again. Rendering it again with the form above reuses the drawings, but pays for the planning again.";
     // The sentences the server stores for a render that stopped (the render job's and the job runner's), as they are.
     const stored = [
       'The AI account is out of credit or has reached its spending limit, so this render stopped. Everything it has made so far is kept. Add credit or raise the limit in the AI account, then retry it: it goes on from where it stopped.',

@@ -15,6 +15,7 @@ import {
   chosenFor,
   noteToSend,
   storyApprovalGoes,
+  structureApprovalGoes,
   storyFix,
   wholeBrief,
 } from './story-fix.ts';
@@ -256,6 +257,15 @@ describe('the failed box as the page draws it', () => {
     // On the page: in the box, before the button is tapped.
     expect(html('STORY_APPROVED', '', view({}), 'STORY_APPROVED')).toContain(gone);
     expect(html('STORY_REVIEW', '', view({}), 'STORY_REVIEW')).not.toContain(gone);
+  });
+
+  it('a revision towards an angle says that an approved story goes back to review, and nothing of it before', () => {
+    expect(structureApprovalGoes('STORY_APPROVED')).toBe(
+      ' The story is approved now: the new version goes back to review and needs your approval again.',
+    );
+    for (const status of ['STORY_SELECTION', 'STORY_REVIEW', 'FAILED'] as const) {
+      expect(structureApprovalGoes(status)).toBe('');
+    }
   });
 
   it('a service that was down: Retry as today, and the mining box there, closed and empty', () => {

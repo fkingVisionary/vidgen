@@ -312,6 +312,8 @@ describe('the approval box as the page draws it', () => {
     expect(out).not.toContain('Fix what the checks found');
     expect(out).toContain(TITLE_FAULT);
     expect(TITLE_FAULT).toContain(`tap “${OWNER_HOLD_WORDS.choice.writeAgain}” on the episode’s page`);
+    // New lines open on the same title: that is said before they are paid for.
+    expect(TITLE_FAULT).toContain('The title stays as it is: new lines only have it checked once more');
     expect(OWNER_HOLD_WORDS.frameScriptFix).toContain('or do what the page says if that button is not there');
     // An episode that opens another way has its button for the same fault, and not the sentence.
     expect(html(s, frame)).toContain('Fix what the checks found');

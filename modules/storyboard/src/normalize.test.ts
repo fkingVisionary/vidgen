@@ -907,11 +907,21 @@ describe('a re-plan asked for in someone’s own words (KI-977)', () => {
       'Put him behind the crates on the quay.',
       'Make the quay fuller: more people.',
       'Move him to the front of the quay.',
+      'Set the scene at night.',
+      'Move it into close-up.',
+      "Don't show the quay workers yet.",
+      'Do not change this quay, only add people.',
     ]) {
       expect(replanned(asked, none).place, asked).toEqual(was.spec.environment);
       expect(replanned(asked, none).notes.join('\n'), asked).toContain("the place CS03, the place's description kept");
     }
-    for (const asked of ['Not on a quay any more.', 'Move this to the vault.', 'Not CS03.']) {
+    for (const asked of [
+      'Not on a quay any more.',
+      'Move this to the vault.',
+      'Not CS03.',
+      'Replace the quay with the office.',
+      'The quay should go.',
+    ]) {
       const { notes } = replanned(asked, none);
       expect(notes.join('\n'), asked).toMatch(/SH009: the place CS03,.* empty in the plan made to the instructions/);
     }

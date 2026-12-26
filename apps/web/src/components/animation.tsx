@@ -530,7 +530,7 @@ export function RenderDetail({ render: r, channel, reportRead = { state: 'READ' 
       {r.status === 'FAILED' && r.error && (
         <p className="rounded-md bg-red-50 p-3 text-sm break-words text-red-800" data-render-error>
           {/* The stored reason says what happened, what is kept and what to do first; where Retry is, is said here, once. */}
-          The render failed: {plainReason(r.error).replace(/\.$/, '')}. Retry is on its failed job in the project&apos;s Jobs list, and reuses the planning and drawings already paid for. Rendering it again with the form above reuses the drawings, but pays for the planning again.
+          The render failed: {plainReason(r.error).replace(/\.$/, '')}. Retry is on its failed job in the project&apos;s Jobs list, and reuses the planning and drawings already paid for, unless the studio was updated since: then the planning is paid again. Rendering it again with the form above reuses the drawings, but pays for the planning again.
         </p>
       )}
       {/* A film has no caption file (any captions it has are drawn into the picture), so no caption track. */}

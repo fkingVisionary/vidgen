@@ -53,7 +53,11 @@ describe('a paid button of the story page asks first, with its price', () => {
     expect(out).toMatch(/\[asks: Explore Alternative Angles\? It can spend money: cost unknown \(no price yet\)\.\]<button[^>]*>Explore Alternative Angles</);
     // The form that develops an angle opens with a tap, which these tests cannot do: its button is read as written.
     const source = readFileSync(new URL('./components/angles.tsx', import.meta.url), 'utf8');
-    expect(source).toContain("<AskFirst question={stepAsk(label, 'STORY_ARCHITECTURE')} off={off} onYes={() => develop.mutate(undefined)}>");
+    expect(source).toContain('<AskFirst question={question} off={off} onYes={() => develop.mutate(undefined)}>');
+    expect(source).toContain(
+      "const question = stepAsk(label, 'STORY_ARCHITECTURE') + structureApprovalGoes(p.status);",
+    );
+    expect(source).toContain('is kept unchanged.${structureApprovalGoes(p.status)}`}');
     expect(source).not.toMatch(/onClick=\{\(\) => (explore|develop)\.mutate/);
   });
 

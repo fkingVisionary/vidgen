@@ -66,7 +66,7 @@ export { EPISODE_STORY_PROMPT_SUFFIX, NARRATION_CHECKLIST, PROMPT_VERSION, REFIN
 export { knownNames, moneyUses, narrationBlocks, scopeMoney, scriptNames } from './editorial.ts';
 export { uncertaintyOf } from './narration.ts';
 export { DISPUTED_PATTERN, MYTH_PATTERN, UNVERIFIED_PATTERN } from './wording.ts';
-export { ScriptEditing, scopeFor, recheck, recheckForApproval } from './editing.ts';
+export { ScriptEditing, passesNow, scopeFor, recheck, recheckForApproval } from './editing.ts';
 export { compareDrafts, diffBlocks, evidenceChanges, voicePlan, wordDiff } from './compare.ts';
 export { SCRIPT_INCLUDE, loadById, loadVersion, toDraft, type LoadedScript, type ScriptRow } from './store.ts';
 export { SCRIPT_BLOCKING, SCRIPT_FINDING_KINDS, SCRIPT_WARNINGS, checkScript, factIssueFindings, type ScriptFinding, type ScriptFindingKind } from './rules.ts';

@@ -739,7 +739,7 @@ describe('ownerHold: the stops of "Make one story first" (PILOT-SAFE-1)', () => 
         lastFix,
       );
     const failed = watch('its new render failed');
-    expect(failed.sentence).toBe('Making “The Cobra Effect” again with your change did not finish. The finished video is still here: keep it with “Make the rest”. To go on with the same change, open its jobs and tap “Retry” on the failed render: that goes on from what is already paid for. “Fix this” starts a new render, and pays for its planning again.');
+    expect(failed.sentence).toBe('Making “The Cobra Effect” again with your change did not finish. The finished video is still here: keep it with “Make the rest”. To go on with the same change, open its jobs and tap “Retry” on the failed render: that goes on from what is already paid for, unless the studio was updated since (then its planning is paid again). “Fix this” starts a new render, and pays for its planning again.');
     const unmade = watch('nothing was rendered');
     expect(unmade.sentence).toBe('No new video of “The Cobra Effect” was made with your change. The finished video is still here: keep it with “Make the rest”, or ask for the change again with “Fix this” (your words are still in its box).');
     for (const h of [failed, unmade]) {

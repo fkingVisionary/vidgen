@@ -324,7 +324,7 @@ describe('the next step of a part of an episode (KI-975)', () => {
   const ANIMATED = [...REAL, 'ANIMATION_RENDER'];
   const RECORD = '/projects/tulip-mania/voice?tab=generate&scope=full';
   type Over = Partial<
-    Pick<ProjectDetailView, 'failedFromStatus' | 'jobs' | 'storyboard' | 'narration' | 'autopilot'>
+    Pick<ProjectDetailView, 'failedFromStatus' | 'jobs' | 'storyboard' | 'narration' | 'autopilot' | 'script'>
   > & {
     episode?: { href: string } | null;
     line?: StoryOnEpisode | null;
@@ -344,6 +344,7 @@ describe('the next step of a part of an episode (KI-975)', () => {
     ...(over.autopilot ? { autopilot: over.autopilot } : {}),
     ...(over.episode !== undefined ? { episode: over.episode } : {}),
     ...(over.line !== undefined ? { line: over.line } : {}),
+    ...(over.script !== undefined ? { script: over.script } : {}),
   });
   const wholeRun = (approved: number, over: Partial<NarrationRunView> = {}) =>
     run3(approved, {
@@ -460,7 +461,7 @@ describe('the next step of a part of an episode (KI-975)', () => {
       { held: true },
       `${EPISODE_PROGRESS_WORDS.held}.`,
       { label: 'Open the episode', to: '/episodes/ep-1' },
-      'waits for its episode',
+      'waits for you',
     ],
     [
       'its names are not checked',
@@ -911,6 +912,21 @@ describe('the next step of a part of an episode (KI-975)', () => {
       // No step of a film is ever named to him: he has no storyboard, no render and no audition.
       expect(JSON.stringify(step ?? ''), run).not.toMatch(/storyboard|animat|render|[Aa]udition|film/);
     }
+  });
+
+  it('the presenter’s lines whose checks failed are to be fixed, not approved (KI-974)', () => {
+    const at = (qualityPassed: boolean) => {
+      const script = { version: 2, status: 'IN_REVIEW', qualityPassed } as ProjectDetailView['script'];
+      return nextStep(part('EPISODE_FRAME', 'SCRIPT_REVIEW', { script }), ANIMATED);
+    };
+    expect(at(true)?.text).toBe('Read the presenter’s lines, then approve them.');
+    expect(at(false)).toEqual({
+      text:
+        'The checks of the presenter’s lines found something to fix. ' +
+        'The script page says what, and how to have it fixed.',
+      action: { label: 'See what to fix', to: '/projects/tulip-mania/script' },
+      tone: 'TODO',
+    });
   });
 
   it('the presenter’s lines approved: done, and back to the episode, or to Making where it is not named', () => {

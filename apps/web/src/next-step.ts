@@ -50,6 +50,11 @@ export interface NextStep {
 // (its video, or why it failed). A button that only named the page did nothing when tapped on that page itself.
 export const ANCHORS = { takes: 'takes', names: 'old-names', gate: 'narration-gate', plan: 'plan', decision: 'decision', render: 'render', progress: 'render-progress', open: 'open-render', judge: 'judge', jobs: 'jobs' } as const;
 
+/** The checks of the script under review found what stops its approval (KI-974): its own page has the way on. */
+export const scriptToFix = (
+  p: Pick<ProjectDetailView, 'status'> & Partial<Pick<ProjectDetailView, 'script'>>,
+): boolean => p.status === 'SCRIPT_REVIEW' && p.script?.status === 'IN_REVIEW' && !p.script.qualityPassed;
+
 /** What the project page says to do about a step that failed, above its jobs: Retry it there, or on its own page. */
 export const failedWay = (step: NextStep | null): string =>
   !step || step.action.to.endsWith(`#${ANCHORS.jobs}`)
@@ -58,12 +63,13 @@ export const failedWay = (step: NextStep | null): string =>
 
 /**
  * The note on the tab of a paid step that its episode, or a question to the owner, holds back (KI-975; null: nothing
- * does, and the tab says that it is ready). Read where a story's recording or its storyboard would be next.
+ * does, and the tab says that it is ready). Read where a story's recording or its storyboard would be next. An episode
+ * on hold over the story waits for its owner, as the card says, and not the story for the episode.
  */
 export function heldBackNote(step: NextStep | null): string | null {
   if (!step || step.tone === 'DONE') return null;
   const { to } = step.action;
-  if (to.startsWith('/episodes/')) return 'waits for its episode';
+  if (to.startsWith('/episodes/')) return step.tone === 'TODO' ? 'waits for you' : 'waits for its episode';
   if (to.endsWith('/voice?tab=pronunciation')) return 'names to check';
   return step.tone === 'TODO' && to.endsWith(`#${ANCHORS.judge}`) ? 'waits for you' : null;
 }
@@ -86,7 +92,7 @@ export type StoryOnEpisode = Pick<EpisodeStoryLineView, 'state' | 'doing' | 'ask
  * step depends on it (asksEpisode).
  */
 type Project = Pick<ProjectDetailView, 'slug' | 'status' | 'failedFromStatus' | 'jobs' | 'storyboard' | 'narration'> &
-  Partial<Pick<ProjectDetailView, 'autopilot' | 'kind'>> & {
+  Partial<Pick<ProjectDetailView, 'autopilot' | 'kind' | 'script'>> & {
     episode?: { href: string } | null;
     line?: StoryOnEpisode | null;
   };
@@ -543,6 +549,14 @@ function frameStep(p: Project, realStages: readonly string[]): NextStep | null {
   const record = (text: string, note?: string) => recordAll(p, 'Record the presenter’s lines', text, note);
   if (p.status === 'SCRIPT_REVIEW') {
     if (!realStages.includes('SCRIPT')) return null;
+    if (scriptToFix(p)) {
+      return todo(
+        'The checks of the presenter’s lines found something to fix. ' +
+          'The script page says what, and how to have it fixed.',
+        'See what to fix',
+        `${base}/script`,
+      );
+    }
     return todo('Read the presenter’s lines, then approve them.', 'Read the presenter’s lines', `${base}/script`);
   }
   if (p.status === 'VOICE_COMPLETE') {

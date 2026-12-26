@@ -88,6 +88,22 @@ describe('wording that only denies writing is cut, and the thing stays', () => {
       ['A courtroom, no people, flags or writing', 'A courtroom, no people or flags'],
       ['A wheat field, no people, emus or signs', 'A wheat field, no people or emus'],
       ['a plain coat, no hat, scarf, gloves or badge', 'a plain coat, no hat, scarf or gloves'],
+      ['a plain coat, no hat, scarf, badge or number, boots', 'a plain coat, no hat or scarf, boots'],
+    ]);
+  });
+
+  // "No hat, unarmed, badge on his chest" became "no hat or unarmed": the painter was told the opposite.
+  it('what stands after what is denied, and is there, is not denied with it', () => {
+    table([
+      [
+        'a guard in a grey uniform, no hat, unarmed, badge on his chest',
+        'a guard in a grey uniform, no hat, unarmed',
+      ],
+      ['a clerk, no hat, glasses, a badge on the lapel', 'a clerk, no hat, glasses'],
+      ['a man, no beard, bald, a name tag on his jacket', 'a man, no beard, bald'],
+      ['a grey suit, no tie, braces and a badge on the belt', 'a grey suit, no tie, braces'],
+      ['a boy, no shoes, shorts, number on his shirt', 'a boy, no shoes, shorts'],
+      ['an empty street, no people, foggy, signs above the shops', 'an empty street, no people, foggy'],
     ]);
   });
 });
@@ -272,6 +288,17 @@ describe('wording that dictates writing is cut from its connecting word on', () 
       ],
       ['a screen showing text and a red arrow', 'a screen showing a red arrow'],
       ['a man called "Red" by his friends', 'a man'],
+      ['a man known as "Red" by the press and the police', 'a man'],
+      // By a place is where he stands.
+      ['a man called "Red" by the window', 'a man by the window'],
+      ['a ship called "Vasa" by the quay, tall masts', 'a ship by the quay, tall masts'],
+      ['a man called "Red" by the police car', 'a man by the police car'],
+      // "With the figure" alone is somebody beside them.
+      [
+        'stack of banknotes with the figure 100, tied with string',
+        'stack of banknotes, tied with string',
+      ],
+      ['a board with the sum 500 and a red arrow', 'a board with a red arrow'],
       // Where the thing itself is, never its writing.
       ['a crate stamped with a number hanging on a hook', 'a crate hanging on a hook'],
       ['a van with a big logo beside a wooden bench', 'a van beside a wooden bench'],
@@ -451,6 +478,7 @@ describe("what a person does is never cut: 'writing' and 'reading' are poses", (
         ['a prisoner with a shaved head and a number tattooed on his arm', 'a prisoner with a shaved head'],
         ['reading the sign CLOSED on a door', 'reading the sign on a door'],
         ['writing the sum 39 million on a board', 'writing the sum on a board'],
+        ['holds a case with the sum 39 million, smiling', 'holds a case, smiling'],
         ['a man with a name tag hanging from his neck', 'a man with a name tag hanging from his neck'],
         // Somebody writes or reads it: the words go, what they do stays.
         ['writing "HELP" on the wall', 'writing on the wall'],
@@ -517,6 +545,7 @@ describe('what a note is told, and a second look', () => {
       'a hall, no text on the signs or papers lying on a desk, no text on the walls, papers or people',
       'dials the number 112, writes HELP on a card marked POLICE over a football shirt number 9',
       'a banner with FREE THE FIVE, no hat, tie or badge, a number tattooed on his arm, the sum 39 million on a card',
+      'a man called "Red" by the window, a board with the sum 500 and a red arrow, no hat, glasses, a badge',
     ]) {
       for (const of of ['thing', 'person'] as const) {
         const left = plainWords(said, of);

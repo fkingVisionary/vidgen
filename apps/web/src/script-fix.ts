@@ -226,12 +226,15 @@ export const TITLE_LINE = 'This is the episode’s title, read word for word: it
 
 /**
  * Said in the approval box where the title is all the checks found something in. New lines are written from nothing:
- * they carry no finding of these over, as every version made from these would (modules/script carry.ts).
+ * they carry no finding of these over, as every version made from these would (modules/script carry.ts). They open on
+ * the same title, though: it is the episode's, and is only checked once more, for the price of all of them.
  */
 export const TITLE_FAULT =
   'What the checks found is in the episode’s title, which is read word for word, so no button here can fix it. ' +
-  `Reject these lines, then tap “${OWNER_HOLD_WORDS.choice.writeAgain}” on the episode’s page: ` +
-  'all of them are written and checked anew.';
+  'The title stays as it is: new lines only have it checked once more, and cost as much as a whole new script. ' +
+  'If you see nothing wrong in the title, have that looked into before you pay. ' +
+  `For new lines, reject these, then tap “${OWNER_HOLD_WORDS.choice.writeAgain}” on the episode’s page, ` +
+  'which says the price.';
 
 export interface ScriptFixWords {
   button: string;

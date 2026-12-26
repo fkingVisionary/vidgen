@@ -36,7 +36,7 @@ import { StoryboardStatusBadge } from '../components/storyboard.tsx';
 import { link } from '../components/ui.ts';
 import { formatDate, formatRuntime, formatUsd, withLocal } from '../format.ts';
 import { pollInterval, showNextStep } from '../making-plan.ts';
-import { ANCHORS, failedWay } from '../next-step.ts';
+import { ANCHORS, failedWay, scriptToFix } from '../next-step.ts';
 import { refreshState } from '../refresh-plan.ts';
 import { decidedVersion, decisionRefused, rejectResearchAsk } from '../research-plan.ts';
 import { generationHeld, hasStoryboardPage, rollupText, summaryLine } from '../storyboard-plan.ts';
@@ -407,8 +407,7 @@ export function NextActions({ project: p }: { project: ProjectDetailView }) {
   // Real narration is approved on the Voice page, where what stops it is said (an audition is never the narration).
   const voiceGate = p.actions.gate?.gate === 'VOICE' && voiceOnItsPage;
   // KI-974: its checks stop the approval, which the server refuses: the way on is its own page, not a button here.
-  const scriptFails =
-    p.actions.gate?.gate === 'SCRIPT' && p.script?.status === 'IN_REVIEW' && !p.script.qualityPassed;
+  const scriptFails = p.actions.gate?.gate === 'SCRIPT' && scriptToFix(p);
   const guided = useNextStep(p);
 
   return (

@@ -11,6 +11,7 @@ import { useMemo, useState } from 'react';
 import { api } from '../api.ts';
 import { RETRY_KEEPS } from '../ask-plan.ts';
 import { formatDate, formatUsd, withLocal } from '../format.ts';
+import { structureApprovalGoes } from '../story-fix.ts';
 import { AskFirst } from './ask-first.tsx';
 import { HistoricalBadge } from './badges.tsx';
 import { ClaimCard, ClaimRefs, QualityReportView, Section, type SourceLike } from './evidence.tsx';
@@ -437,6 +438,7 @@ function DevelopAngle({ project: p, view: v, exploration: e, angle: a, onQueued 
   const short = !fresh && brief.trim().length < 10;
   const off = develop.isPending || short || (!fresh && baseVersion === null);
   const label = fresh ? 'Build an architecture on this angle' : `Revise v${baseVersion} toward ${a.key}`;
+  const question = stepAsk(label, 'STORY_ARCHITECTURE') + structureApprovalGoes(p.status);
   if (!open) {
     return (
       <div className="border-t border-stone-100 pt-3">
@@ -452,7 +454,7 @@ function DevelopAngle({ project: p, view: v, exploration: e, angle: a, onQueued 
       <p className="text-xs text-stone-600">
         {fresh
           ? `Builds a new architecture on angle ${a.key} from the current selection: the architect follows the angle and may also use units you approved but did not select. Every earlier version is kept.`
-          : `Revises v${baseVersion} toward angle ${a.key}: a new version from the same story pack, reviewed again by the Story Editor and the Fact Checker. v${baseVersion} is kept unchanged.`}
+          : `Revises v${baseVersion} toward angle ${a.key}: a new version from the same story pack, reviewed again by the Story Editor and the Fact Checker. v${baseVersion} is kept unchanged.${structureApprovalGoes(p.status)}`}
       </p>
       {!fresh && ofPack.length > 1 && (
         <label className="flex flex-col gap-1 text-sm sm:flex-row sm:items-center">
@@ -468,7 +470,7 @@ function DevelopAngle({ project: p, view: v, exploration: e, angle: a, onQueued 
       )}
       <textarea value={brief} onChange={(x) => setBrief(x.target.value)} rows={3} aria-label={fresh ? 'Instructions for the architect' : 'Editorial brief'} className="w-full rounded-md border border-stone-300 px-2 py-1.5 text-sm" />
       <div className="flex flex-wrap gap-2">
-        <AskFirst question={stepAsk(label, 'STORY_ARCHITECTURE')} off={off} onYes={() => develop.mutate(undefined)}>
+        <AskFirst question={question} off={off} onYes={() => develop.mutate(undefined)}>
           {(ask) => (
             <button disabled={off} onClick={ask} className={`${button} bg-sky-700 text-white hover:bg-sky-600`}>
               {label}
