@@ -9,7 +9,14 @@ import { HISTORY_ECONOMICS_PROFILE } from '@docengine/core';
  * classified so the Publisher can wait out a platform limit instead of failing.
  */
 
-export const YOUTUBE_SCOPES = ['https://www.googleapis.com/auth/youtube.upload', 'https://www.googleapis.com/auth/youtube.readonly', 'https://www.googleapis.com/auth/yt-analytics.readonly'];
+/**
+ * What the consent page asks for. Google lets the person tick each one on its own (KI-990): without the first two no
+ * video can be uploaded, so a connection without them is refused; the third only reads how a video did.
+ */
+export const UPLOAD_SCOPE = 'https://www.googleapis.com/auth/youtube.upload';
+export const READ_SCOPE = 'https://www.googleapis.com/auth/youtube.readonly';
+export const STATISTICS_SCOPE = 'https://www.googleapis.com/auth/yt-analytics.readonly';
+export const YOUTUBE_SCOPES = [UPLOAD_SCOPE, READ_SCOPE, STATISTICS_SCOPE];
 const AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const API = 'https://www.googleapis.com/youtube/v3';
@@ -19,8 +26,14 @@ const UPLOAD = 'https://www.googleapis.com/upload/youtube/v3';
  * UNCONFIRMED: the whole video was sent and no answer named a video (the answer was lost, could not be read, named no
  * video, or was an error of any status), so the platform may hold it. It is never sent again by itself (a second copy
  * nobody knows of): a person looks at the channel first.
+ *
+ * TRANSIENT (KI-990): the platform's own fault, or no way to reach it, before it had the whole video. Anything else that
+ * goes wrong (the disk, the storage, the database) is no PublishError, so the two are tried again on different
+ * schedules.
+ *
+ * STOPPED (KI-990): this server was told to stop, and the upload was ended before the platform had the whole video.
  */
-export type PublishErrorKind = 'AUTH' | 'LIMIT' | 'QUOTA' | 'REJECTED' | 'TRANSIENT' | 'UNCONFIRMED';
+export type PublishErrorKind = 'AUTH' | 'LIMIT' | 'QUOTA' | 'REJECTED' | 'TRANSIENT' | 'UNCONFIRMED' | 'STOPPED';
 export class PublishError extends Error {
   constructor(
     readonly kind: PublishErrorKind,
@@ -31,14 +44,51 @@ export class PublishError extends Error {
   }
 }
 
-/** A platform answer as an error of the right kind (a daily limit waits, a revoked sign-in needs the person). */
+/** A request the sign-in was never given the permission for (KI-990). */
+const PERMISSION_MISSING = /insufficientPermissions|ACCESS_TOKEN_SCOPE_INSUFFICIENT|insufficient authentication scopes/i;
+/** A quota that comes back with the day, or a limit the platform lifts only after hours. */
+const LONG_QUOTA = /quotaExceeded|dailyLimitExceeded|uploadRateLimitExceeded/i;
+/** 'Too many requests': over in a minute, unless the text says that it is the day's limit (KI-990: both waited six hours). */
+const RATE_LIMIT = /rateLimitExceeded/i;
+const PER_DAY = /per[\s_-]?day/i;
+
+/**
+ * A platform answer as an error of the right kind (a daily limit waits, a revoked sign-in needs the person).
+ *
+ * KI-990: a 403 for a permission the sign-in was never given is the sign-in's (connect again, with every box ticked), not
+ * a refusal of the video. The thumbnail's 403 about an account not verified by phone names no permission of that kind and
+ * stays a refusal.
+ */
 export function classify(status: number, body: string): PublishError {
   const text = body.slice(0, 600);
   if (/invalid_grant|Token has been expired or revoked|unauthorized_client/i.test(body) || status === 401) return new PublishError('AUTH', `the sign-in no longer works (${text}): reconnect the channel`);
   if (/uploadLimitExceeded|exceeded the number of videos/i.test(body)) return new PublishError('LIMIT', `the account's upload limit for now (${text})`);
-  if (/quotaExceeded|rateLimitExceeded|userRateLimitExceeded/i.test(body)) return new PublishError('QUOTA', `the API quota for today (${text})`);
-  if (status >= 500 || status === 429 || status === 408) return new PublishError('TRANSIENT', `the platform answered ${status} (${text})`);
+  if (status === 403 && PERMISSION_MISSING.test(body)) return new PublishError('AUTH', `YouTube was connected without a permission this needs (${text}): reconnect the channel and tick every box Google shows`);
+  const tooMany = RATE_LIMIT.test(body) || status === 429;
+  if (LONG_QUOTA.test(body) || (tooMany && PER_DAY.test(body))) return new PublishError('QUOTA', `the API quota for today (${text})`);
+  if (tooMany) return new PublishError('TRANSIENT', `the platform answered ${status} (${text})`);
+  if (status >= 500 || status === 408) return new PublishError('TRANSIENT', `the platform answered ${status} (${text})`);
   return new PublishError('REJECTED', `the platform refused it: ${status} ${text}`);
+}
+
+const reasonOf = (err: unknown): string => (err instanceof Error ? err.message : String(err)).slice(0, 300);
+
+/** No answer came (KI-990): no network, or the platform is down. An error with a kind of its own keeps it (a stop's). */
+const unreachable = (err: unknown): PublishError => (err instanceof PublishError ? err : new PublishError('TRANSIENT', `YouTube could not be reached (${reasonOf(err)})`));
+
+/** What a publication says when a stop of the server ended its upload part way through the video (KI-990). */
+export const STOPPED_WHILE_SENDING = 'The server restarted while the video was being sent, before YouTube had all of it, so YouTube holds no video. The upload starts again by itself.';
+
+/**
+ * How a stop of this server reaches an upload under way (KI-990). Nothing is opened once `signal` is aborted. A video
+ * already on its way gets `sendMs` to go out whole: if the file is not all read from disk by then it is cut off, which
+ * leaves no video on the platform. Once every byte is read, cutting off would only turn a likely success into a doubt,
+ * so the platform's answer is waited for until `answerMs`.
+ */
+export interface UploadStop {
+  signal: AbortSignal;
+  sendMs: number;
+  answerMs: number;
 }
 
 // ── Text the platform takes (KI-930) ──────────────────────────────────────────
@@ -192,9 +242,18 @@ export class YouTubeClient {
     return `${AUTH_URL}?${q.toString()}`;
   }
 
-  private async token(body: Record<string, string>): Promise<{ access_token: string; refresh_token?: string; scope?: string }> {
-    const res = await this.f(TOKEN_URL, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: this.cfg.clientId, client_secret: this.cfg.clientSecret, ...body }).toString() });
-    const text = await res.text();
+  /** One request and its whole answer. No answer at all is the platform out of reach (KI-990), never this server's fault. */
+  private async ask(url: string, init: RequestInit): Promise<{ res: Response; text: string }> {
+    try {
+      const res = await this.f(url, init);
+      return { res, text: await res.text() };
+    } catch (err) {
+      throw unreachable(err);
+    }
+  }
+
+  private async token(body: Record<string, string>, signal?: AbortSignal): Promise<{ access_token: string; refresh_token?: string; scope?: string }> {
+    const { res, text } = await this.ask(TOKEN_URL, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: this.cfg.clientId, client_secret: this.cfg.clientSecret, ...body }).toString(), ...(signal ? { signal } : {}) });
     if (!res.ok) throw classify(res.status, text);
     return JSON.parse(text) as { access_token: string; refresh_token?: string; scope?: string };
   }
@@ -205,20 +264,19 @@ export class YouTubeClient {
     return { accessToken: t.access_token, refreshToken: t.refresh_token, scope: t.scope ?? YOUTUBE_SCOPES.join(' ') };
   }
 
-  async accessToken(refreshToken: string): Promise<string> {
-    return (await this.token({ grant_type: 'refresh_token', refresh_token: refreshToken })).access_token;
+  async accessToken(refreshToken: string, signal?: AbortSignal): Promise<string> {
+    return (await this.token({ grant_type: 'refresh_token', refresh_token: refreshToken }, signal)).access_token;
   }
 
   private async json<T>(url: string, accessToken: string, init: RequestInit = {}): Promise<T> {
-    const res = await this.f(url, { ...init, headers: { authorization: `Bearer ${accessToken}`, ...(init.headers ?? {}) } });
-    const text = await res.text();
+    const { res, text } = await this.ask(url, { ...init, headers: { authorization: `Bearer ${accessToken}`, ...(init.headers ?? {}) } });
     if (!res.ok) throw classify(res.status, text);
     return (text ? JSON.parse(text) : {}) as T;
   }
 
   /** The account the sign-in picked, and whether it may upload over 15 minutes (phone-verified: also custom thumbnails). */
-  async myChannel(accessToken: string): Promise<{ id: string; title: string; longUploads: string | null }> {
-    const r = await this.json<{ items?: { id: string; snippet?: { title?: string }; status?: { longUploadsStatus?: string } }[] }>(`${API}/channels?part=snippet,status&mine=true`, accessToken);
+  async myChannel(accessToken: string, signal?: AbortSignal): Promise<{ id: string; title: string; longUploads: string | null }> {
+    const r = await this.json<{ items?: { id: string; snippet?: { title?: string }; status?: { longUploadsStatus?: string } }[] }>(`${API}/channels?part=snippet,status&mine=true`, accessToken, signal ? { signal } : {});
     const c = r.items?.[0];
     if (!c) throw new PublishError('REJECTED', 'the signed-in account has no channel');
     return { id: c.id, title: c.snippet?.title ?? c.id, longUploads: c.status?.longUploadsStatus ?? null };
@@ -235,8 +293,11 @@ export class YouTubeClient {
    * KI-930 (review): a description or a title over the platform's limit, or a title with nothing in it, is refused
    * here, before the first request, and is not tried again by itself (the text is frozen at the approval: a second try
    * sends the same). Neither is ever cut: each goes out whole, as it was approved.
+   *
+   * KI-990: `stop` is how a stop of this server ends it (UploadStop). No session is opened, and no video begun, once the
+   * server is stopping.
    */
-  async upload(accessToken: string, v: UploadRequest): Promise<string> {
+  async upload(accessToken: string, v: UploadRequest, stop?: UploadStop): Promise<string> {
     const problem = uploadTextProblem(v);
     if (problem) throw new PublishError('REJECTED', problem);
     // Unset: the default profile's category, language and made-for-kids flag.
@@ -249,15 +310,18 @@ export class YouTubeClient {
       snippet: { title: ytTitle(v.title), description: ytText(v.description), tags: ytTags(v.tags), categoryId: v.categoryId ?? defaults.categoryId, defaultLanguage: v.language ?? defaults.language, defaultAudioLanguage: v.language ?? defaults.language },
       status,
     };
-    const init = await this.f(`${UPLOAD}/videos?uploadType=resumable&part=snippet,status`, {
+    stop?.signal.throwIfAborted();
+    const { res: init, text: answer } = await this.ask(`${UPLOAD}/videos?uploadType=resumable&part=snippet,status`, {
       method: 'POST',
       headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json; charset=UTF-8', 'x-upload-content-type': 'video/mp4', 'x-upload-content-length': String(v.file ? v.file.size : v.bytes.byteLength) },
       body: JSON.stringify(meta),
+      ...(stop ? { signal: stop.signal } : {}),
     });
-    if (!init.ok) throw classify(init.status, await init.text());
+    if (!init.ok) throw classify(init.status, answer);
     const location = init.headers.get('location');
     if (!location) throw new PublishError('TRANSIENT', 'the upload session came back without a location');
-    if (v.file) return this.streamedVideoId(accessToken, location, v.file);
+    stop?.signal.throwIfAborted();
+    if (v.file) return this.streamedVideoId(accessToken, location, v.file, stop);
     const bytes = v.bytes;
     const put = () => this.f(location, { method: 'PUT', headers: { 'content-type': 'video/mp4', 'content-length': String(bytes.byteLength) }, body: bytes as unknown as RequestInit["body"] });
     return this.videoIdOf(put, () => true);
@@ -270,28 +334,55 @@ export class YouTubeClient {
    * cannot be read, that names no video, or that is an error of any status (a 500, 503 or 504 says nothing about what
    * the platform kept). Only a failure while the file is still being sent leaves no video, and is classified and
    * retried as before.
+   *
+   * KI-990: a stop of this server cuts the send off by the same rule (UploadStop). What went wrong while the file was
+   * still being sent is told apart: the stop, this server's own disk (the error as it was), or the way to the platform.
    */
-  private async streamedVideoId(accessToken: string, location: string, file: UploadFile): Promise<string> {
+  private async streamedVideoId(accessToken: string, location: string, file: UploadFile, stop?: UploadStop): Promise<string> {
     const body = createReadStream(file.path);
+    const sentAll = () => body.bytesRead >= file.size;
+    let diskFault: Error | null = null;
+    body.on('error', (err) => void (diskFault = err));
+    const cut = new AbortController();
+    let cutShort = false;
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    const onStop = () => {
+      timers.push(
+        setTimeout(() => {
+          if (sentAll()) return;
+          cutShort = true;
+          cut.abort(new PublishError('STOPPED', STOPPED_WHILE_SENDING));
+          body.destroy();
+        }, stop!.sendMs),
+        setTimeout(() => cut.abort(new Error('the server restarted before the answer came')), stop!.answerMs),
+      );
+    };
+    stop?.signal.addEventListener('abort', onStop, { once: true });
+    const notSent = (err: unknown) => (cutShort ? new PublishError('STOPPED', STOPPED_WHILE_SENDING) : (diskFault ?? unreachable(err)));
     try {
-      return await this.videoIdOf(() => this.putStreamed(accessToken, location, file, body), () => body.bytesRead >= file.size);
+      return await this.videoIdOf(() => this.putStreamed(accessToken, location, file, body, cut.signal), sentAll, notSent);
     } finally {
+      stop?.signal.removeEventListener('abort', onStop);
+      for (const t of timers) clearTimeout(t);
       body.destroy();
     }
   }
 
-  /** The answer to a session's PUT, read as streamedVideoId says. `sentAll`: whether the whole video has gone out. */
-  private async videoIdOf(send: () => Promise<Response>, sentAll: () => boolean): Promise<string> {
+  /**
+   * The answer to a session's PUT, read as streamedVideoId says. `sentAll`: whether the whole video has gone out.
+   * `notSent`: what an error is when it had not. An answer that says the video was taken, and is then lost, counts as
+   * sent whatever `sentAll` says.
+   */
+  private async videoIdOf(send: () => Promise<Response>, sentAll: () => boolean, notSent: (err: unknown) => unknown = unreachable): Promise<string> {
     const unconfirmed = (what: string) => new PublishError('UNCONFIRMED', `the whole video was sent, and ${what}`);
-    const reason = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 300);
-    let put: Response;
+    let put: Response | null = null;
     let text: string;
     try {
       put = await send();
       text = await put.text();
     } catch (err) {
-      if (sentAll()) throw unconfirmed(`the platform's answer was lost (${reason(err)})`);
-      throw err;
+      if (sentAll() || put?.ok) throw unconfirmed(`the platform's answer was lost (${reasonOf(err)})`);
+      throw notSent(err);
     }
     if (!put.ok) {
       if (sentAll()) throw unconfirmed(`the platform answered ${put.status} without naming a video (${text.slice(0, 300)})`);
@@ -314,16 +405,16 @@ export class YouTubeClient {
    * (KI-930): the platform's protocol asks for it on the PUT, and a session opened by one request is not a promise that
    * the next is taken without it.
    */
-  private putStreamed(accessToken: string, location: string, file: UploadFile, body: ReadStream): Promise<Response> {
+  private putStreamed(accessToken: string, location: string, file: UploadFile, body: ReadStream, signal: AbortSignal): Promise<Response> {
     const headers = { authorization: `Bearer ${accessToken}`, 'content-type': 'video/mp4', 'content-length': String(file.size) };
-    const init = { method: 'PUT', headers, body, duplex: 'half', redirect: 'error' };
+    const init = { method: 'PUT', headers, body, duplex: 'half', redirect: 'error', signal };
     return this.f(location, init as unknown as RequestInit);
   }
 
   /** The custom thumbnail, sent as the type it is stored as (KI-931: a PNG, or the JPEG a heavy one was made into). */
-  async setThumbnail(accessToken: string, videoId: string, image: Uint8Array, mimeType: string = 'image/png'): Promise<void> {
-    const res = await this.f(`${UPLOAD}/thumbnails/set?videoId=${encodeURIComponent(videoId)}&uploadType=media`, { method: 'POST', headers: { authorization: `Bearer ${accessToken}`, 'content-type': mimeType }, body: image as unknown as RequestInit["body"] });
-    if (!res.ok) throw classify(res.status, await res.text());
+  async setThumbnail(accessToken: string, videoId: string, image: Uint8Array, mimeType: string = 'image/png', signal?: AbortSignal): Promise<void> {
+    const { res, text } = await this.ask(`${UPLOAD}/thumbnails/set?videoId=${encodeURIComponent(videoId)}&uploadType=media`, { method: 'POST', headers: { authorization: `Bearer ${accessToken}`, 'content-type': mimeType }, body: image as unknown as RequestInit["body"], ...(signal ? { signal } : {}) });
+    if (!res.ok) throw classify(res.status, text);
   }
 }
 

@@ -1,9 +1,12 @@
 import type { HealthView } from '@docengine/core';
+import type { Database } from '@docengine/database';
 import { ALL_MOCK, createProviders } from '@docengine/providers';
 import Fastify, { type FastifyInstance } from 'fastify';
-import { afterEach, describe, expect, it } from 'vitest';
+import { pino } from 'pino';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { registerBasicAuth } from '../auth.ts';
-import type { AppContainer } from '../container.ts';
+import { createContainer, type AppContainer } from '../container.ts';
+import { parseEnv } from '../env.ts';
 import { healthRoutes } from './health.ts';
 
 /**
@@ -23,11 +26,12 @@ afterEach(async () => {
   open = [];
 });
 
-async function start(opts: { password?: string; database?: 'ok' | 'down'; auth?: 'legacy' | 'accounts' } = {}) {
+async function start(opts: { password?: string; database?: 'ok' | 'down'; auth?: 'legacy' | 'accounts'; uploading?: () => Promise<number> } = {}) {
+  const count = vi.fn(opts.uploading ?? (async () => 0));
   const connectivity = { storage: 'ok', storageDetail: DETAIL, voice: 'mock', voiceDetail: null } as const;
   const c = {
     env: { STUDIO_AUTH: opts.auth ?? 'legacy', DASHBOARD_PASSWORD: opts.password, NODE_ENV: 'production', RAILWAY_GIT_COMMIT_SHA: 'abc1234', EPISODES_ENABLED: true },
-    db: { $queryRaw: async () => (opts.database === 'down' ? Promise.reject(new Error('connection refused')) : [{ '?column?': 1 }]) },
+    db: { $queryRaw: async () => (opts.database === 'down' ? Promise.reject(new Error('connection refused')) : [{ '?column?': 1 }]), publication: { count } },
     connectivity: { done: Promise.resolve(connectivity), current: () => connectivity },
     providers: createProviders(ALL_MOCK),
     runner: { running: true },
@@ -39,7 +43,7 @@ async function start(opts: { password?: string; database?: 'ok' | 'down'; auth?:
   if ((opts.auth ?? 'legacy') === 'legacy') registerBasicAuth(app, 'admin', opts.password);
   await healthRoutes(app, c);
   const get = (headers: Record<string, string> = {}) => app.inject({ method: 'GET', url: '/api/health', headers });
-  return { app, get };
+  return { app, get, count };
 }
 
 const FULL = {
@@ -52,6 +56,7 @@ const FULL = {
   mockMode: true,
   realStages: ['RESEARCH', 'SCRIPT'],
   episodes: true,
+  uploading: 0,
   storage: 'ok',
   storageDetail: DETAIL,
   voice: 'mock',
@@ -75,7 +80,7 @@ describe('/api/health under the shared password', () => {
     expect(body).toMatchObject(FULL);
     expect(body.providers).toHaveLength(9);
     expect(body.providers.every((p) => p.mock)).toBe(true);
-    expect(Object.keys(body).sort()).toEqual(['commit', 'database', 'environment', 'episodes', 'mockMode', 'providers', 'realStages', 'status', 'storage', 'storageDetail', 'version', 'voice', 'voiceDetail', 'worker']);
+    expect(Object.keys(body).sort()).toEqual(['commit', 'database', 'environment', 'episodes', 'mockMode', 'providers', 'realStages', 'status', 'storage', 'storageDetail', 'uploading', 'version', 'voice', 'voiceDetail', 'worker']);
   });
 
   it('a wrong password gets the short answer, not a refusal: the path stays open for the check', async () => {
@@ -93,7 +98,7 @@ describe('/api/health under the shared password', () => {
     const owner = await get(RIGHT);
     expect(owner.statusCode).toBe(503);
     // The body the dashboard keeps on a 503 (it looks for `database`).
-    expect(owner.json()).toMatchObject({ ...FULL, status: 'degraded', database: 'error' });
+    expect(owner.json()).toMatchObject({ ...FULL, status: 'degraded', database: 'error', uploading: null });
   });
 
   it('the studio page\'s own request (same-origin) is challenged, then gets the full report with the password', async () => {
@@ -119,5 +124,60 @@ describe('/api/health under the shared password', () => {
     const { get } = await start({ auth: 'accounts', password: PASSWORD });
     expect((await get()).json()).toEqual({ status: 'ok' });
     expect((await get(RIGHT)).json()).toEqual({ status: 'ok' });
+  });
+});
+
+describe('the videos on their way to YouTube, for whoever deploys (KI-990)', () => {
+  it('says to the signed-in owner how many there are, and to nobody else', async () => {
+    const { get, count } = await start({ password: PASSWORD, uploading: async () => 1 });
+    expect((await get(RIGHT)).json<HealthView>().uploading).toBe(1);
+    expect(count.mock.calls).toEqual([[{ where: { status: 'UPLOADING' } }]]);
+    for (const other of [await get(), await get(WRONG)]) expect(other.json()).toEqual({ status: 'ok' });
+    // The platform's check, which asks every few seconds, does not even count them.
+    expect(count).toHaveBeenCalledTimes(1);
+  });
+
+  it('says null, never 0, when they cannot be counted, and the check answers as it did', async () => {
+    const failing = await start({ password: PASSWORD, uploading: () => Promise.reject(new Error('Connection terminated (test)')) });
+    const res = await failing.get(RIGHT);
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ ...FULL, uploading: null });
+    // With the database down they are not asked for at all.
+    const down = await start({ password: PASSWORD, database: 'down', uploading: async () => 1 });
+    expect((await down.get(RIGHT)).json()).toMatchObject({ status: 'degraded', uploading: null });
+    expect(down.count).not.toHaveBeenCalled();
+  });
+
+  it('gives up on a count that never comes, after three seconds', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { get } = await start({ password: PASSWORD, uploading: () => new Promise(() => {}) });
+      const asked = get(RIGHT);
+      await vi.advanceTimersByTimeAsync(3_000);
+      const res = await asked;
+      expect(res.statusCode).toBe(200);
+      expect(res.json<HealthView>().uploading).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('closing the app under an upload (KI-990)', () => {
+  it('tells the uploader before anything else, and waits for its upload to end before the database is let go', async () => {
+    const env = parseEnv({ DATABASE_URL: 'postgresql://u:p@localhost:5432/unused', LOG_LEVEL: 'silent' });
+    const c = createContainer(env, pino({ level: 'silent' }), { db: { $queryRaw: async () => [{ ok: 1 }] } as unknown as Database });
+    const seen: string[] = [];
+    vi.spyOn(c.publisher, 'stop').mockImplementation(() => void seen.push('the uploader is told'));
+    vi.spyOn(c.runner, 'stop').mockImplementation(async () => void seen.push('the jobs are stopped'));
+    let end!: () => void;
+    vi.spyOn(c.publisher, 'settled').mockImplementation(() => new Promise<void>((resolve) => (end = resolve)));
+    let closed = false;
+    const closing = c.close().then(() => void (closed = true));
+    await vi.waitFor(() => expect(end).toBeTypeOf('function'));
+    expect(seen).toEqual(['the uploader is told', 'the jobs are stopped']);
+    expect(closed).toBe(false);
+    end();
+    await closing;
   });
 });

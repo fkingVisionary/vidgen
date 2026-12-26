@@ -20,7 +20,7 @@ function fixture() {
     db: { studioHeartbeat: heartbeats, $executeRaw: vi.fn(async () => 1), $transaction: vi.fn(async (fn: (t: typeof tx) => Promise<unknown>) => fn(tx)) },
     runner: { start: vi.fn(), stop: vi.fn(async () => {}) },
     director: { sweep: vi.fn(async () => 0) },
-    publisher: { sweepUploadDirs: vi.fn(async () => 0), tick: vi.fn(async () => {}) },
+    publisher: { sweepUploadDirs: vi.fn(async () => 0), tick: vi.fn(async () => {}), stop: vi.fn() },
     decisionReconciler: { run: vi.fn(async () => null) },
     ideasScheduler: { tick: vi.fn(async () => []) },
   };
@@ -47,6 +47,8 @@ describe('periodic work on embedded and standalone workers', () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(c.db.$executeRaw).toHaveBeenCalledTimes(9);
     expect(c.runner.stop).toHaveBeenCalledOnce();
+    // It uploads nothing, so there is nothing to tell its uploader (KI-990).
+    expect(c.publisher.stop).not.toHaveBeenCalled();
   });
 
   it('leaves a web-only process idle, and starts the full scheduler on a standalone worker', async () => {
@@ -55,7 +57,10 @@ describe('periodic work on embedded and standalone workers', () => {
     await vi.advanceTimersByTimeAsync(120_000);
     expect(c.runner.start).not.toHaveBeenCalled();
     expect(c.db.$transaction).not.toHaveBeenCalled();
+    // It still uploads what was approved through it: a stop reaches its uploader too (KI-990).
+    expect(c.publisher.stop).not.toHaveBeenCalled();
     await stopWeb();
+    expect(c.publisher.stop).toHaveBeenCalledOnce();
     const stop = c.start('worker');
     await vi.advanceTimersByTimeAsync(120_000);
     expect(c.runner.start).toHaveBeenCalledOnce();
@@ -128,6 +133,9 @@ describe('periodic work on embedded and standalone workers', () => {
     const drain = stop();
     expect(stop()).toBe(drain);
     expect(c.runner.stop).toHaveBeenCalledOnce();
+    // KI-990: the uploader is told first and at once, while its upload still runs: it has the least time to end known.
+    expect(c.publisher.stop).toHaveBeenCalledOnce();
+    expect(c.publisher.stop.mock.invocationCallOrder[0]!).toBeLessThan(c.runner.stop.mock.invocationCallOrder[0]!);
     expect(c.db.studioHeartbeat.deleteMany).not.toHaveBeenCalled();
     finish();
     await drain;

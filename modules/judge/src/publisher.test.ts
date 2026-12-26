@@ -3,31 +3,48 @@ import { existsSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { EPISODE_FINAL_WORDS, THUMBNAIL_FAILURE_WORDS, UPLOAD_FAILURE_WORDS, aboutIn, thumbnailFailureDetails, uploadFailureDetails, uploadWaitWords } from '@docengine/core';
 import type { Database } from '@docengine/database';
-import { ConflictError } from '@docengine/pipeline';
+import { ConflictError, NotFoundError } from '@docengine/pipeline';
 import type { ProviderSet } from '@docengine/providers';
 import sharp from 'sharp';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CHECK_FOR_A_COPY,
   CHECK_FOR_A_COPY_FILM,
+  CONNECTION_CHECK_MIN_MS,
   CONNECTION_UNREADABLE,
   EPISODE_PUBLICATION_APPROVED,
   INTERRUPTED_AFTER_VIDEO,
   INTERRUPTED_BEFORE_SENDING,
   INTERRUPTED_TOO_OFTEN,
   PUBLICATION_UPLOAD_STEP,
+  PUBLICATION_UPLOAD_WAIT,
   Publisher,
   SIGN_IN_UNREADABLE,
   SIGN_IN_WAIT_MAX_MS,
+  STOPPED_BEFORE_SENDING,
   SignInUnreadableError,
   THUMBNAIL_SIGN_IN_UNREADABLE,
   THUMBNAIL_TRIED_AGAIN,
   UPLOAD_STALE_MS,
+  nextThumbnailTry,
+  nextUploadTry,
   thumbnailFailure,
   thumbnailNote,
+  type UploadWait,
 } from './publisher.ts';
 import { THUMBNAIL_MAX_BYTES } from './thumbnails/fit.ts';
-import { PublishError, UPLOAD_TEXT_REFUSED, YouTubeClient, seal } from './youtube.ts';
+import {
+  PublishError,
+  READ_SCOPE,
+  STATISTICS_SCOPE,
+  STOPPED_WHILE_SENDING,
+  UPLOAD_SCOPE,
+  UPLOAD_TEXT_REFUSED,
+  YOUTUBE_SCOPES,
+  YouTubeClient,
+  seal,
+  signState,
+} from './youtube.ts';
 
 /**
  * The Publisher's upload loop against a database held in memory and a platform answered in-process (the integration
@@ -45,6 +62,7 @@ vi.mock('@docengine/channel', async (original) => ({
 vi.mock('@docengine/pipeline', async (original) => ({
   ...(await original<typeof import('@docengine/pipeline')>()),
   assertProjectOpen: async () => undefined,
+  assertChannelAllows: async () => undefined,
 }));
 
 // ── A database in memory ─────────────────────────────────────────────────────
@@ -103,6 +121,11 @@ function table(rows: Row[], o: { fails?: (data: Row) => boolean } = {}) {
       rows.push(row);
       return { ...row };
     },
+    upsert: async (a: { where: Row; create: Row; update: Row }) => {
+      const row = found(a.where)[0] ?? a.create;
+      if (!rows.includes(row)) rows.push(row);
+      return { ...Object.assign(row, a.update) };
+    },
   };
 }
 
@@ -112,7 +135,7 @@ const sha256 = (b: Uint8Array) => createHash('sha256').update(b).digest('hex');
 
 // ── The platform, in-process ─────────────────────────────────────────────────
 
-type Kind = 'token' | 'session' | 'put' | 'thumbnail';
+type Kind = 'token' | 'session' | 'put' | 'thumbnail' | 'channel';
 
 class Platform {
   readonly requests: { kind: Kind; init: RequestInit & { duplex?: string } }[] = [];
@@ -123,8 +146,17 @@ class Platform {
   thumbnailAnswers: (() => Response)[] = [];
   /** The next answers to the request that opens an upload session (default: opened). */
   sessionAnswers: (() => Response)[] = [];
+  /** The next answers to a request for a token, and to the question which channel the sign-in is for. */
+  tokenAnswers: (() => Response)[] = [];
+  channelAnswers: (() => Response)[] = [];
   /** The next upload bodies are read whole, and then the connection drops before any answer. */
   loseAnswers = 0;
+  /**
+   * The next video stands still: after its first piece ('middle'), or once it is all read ('end'). It goes on only when
+   * the request is cut off, as a real one is. "end" with `endsAfterMs` answers by itself after that long.
+   */
+  stall: { at: 'middle' | 'end'; endsAfterMs?: number } | null = null;
+  onStall: (() => void) | null = null;
   onRequest: ((kind: Kind) => void | Promise<void>) | null = null;
 
   kinds() {
@@ -133,19 +165,35 @@ class Platform {
 
   readonly fetch: typeof fetch = async (input, init) => {
     const url = String(input);
-    const kind: Kind | null = url === 'https://oauth2.googleapis.com/token' ? 'token' : url.startsWith('https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable') ? 'session' : url.startsWith('https://www.googleapis.com/upload/youtube/v3/thumbnails/set') ? 'thumbnail' : url === 'https://upload.test/session' ? 'put' : null;
+    const kind: Kind | null = url === 'https://oauth2.googleapis.com/token' ? 'token' : url.startsWith('https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable') ? 'session' : url.startsWith('https://www.googleapis.com/upload/youtube/v3/thumbnails/set') ? 'thumbnail' : url === 'https://upload.test/session' ? 'put' : url.startsWith('https://www.googleapis.com/youtube/v3/channels?') ? 'channel' : null;
     if (!kind) throw new Error(`The test platform got an unexpected request: ${init?.method ?? 'GET'} ${url}`);
+    // As a real request: one whose signal is aborted already is never made.
+    const signal = init?.signal ?? new AbortController().signal;
+    signal.throwIfAborted();
+    const cutOff = () => new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason as Error)));
     this.requests.push({ kind, init: (init ?? {}) as RequestInit & { duplex?: string } });
     await this.onRequest?.(kind);
-    if (kind === 'token') return Response.json({ access_token: 'access-token' });
+    if (kind === 'token') return this.tokenAnswers.shift()?.() ?? Response.json({ access_token: 'access-token' });
+    if (kind === 'channel') return this.channelAnswers.shift()?.() ?? Response.json({ items: [{ id: 'UC-test', snippet: { title: 'Say What? (test)' }, status: { longUploadsStatus: 'allowed' } }] });
     if (kind === 'session') return this.sessionAnswers.shift()?.() ?? new Response('', { status: 200, headers: { location: 'https://upload.test/session' } });
     if (kind === 'thumbnail') {
       this.thumbnails.push({ videoId: new URL(url).searchParams.get('videoId') ?? '', contentType: (init?.headers as Record<string, string>)['content-type'] ?? '', bytes: init?.body as unknown as Uint8Array });
       return this.thumbnailAnswers.shift()?.() ?? Response.json({});
     }
     let bytes = 0;
-    for await (const chunk of init?.body as unknown as AsyncIterable<Buffer>) bytes += chunk.length;
+    const { stall } = this;
+    this.stall = null;
+    for await (const chunk of init?.body as unknown as AsyncIterable<Buffer>) {
+      bytes += chunk.length;
+      if (stall?.at !== 'middle') continue;
+      this.onStall?.();
+      await cutOff();
+    }
     this.received.push(bytes);
+    if (stall) {
+      this.onStall?.();
+      await Promise.race([cutOff(), ...(stall.endsAfterMs === undefined ? [] : [new Promise((r) => setTimeout(r, stall.endsAfterMs))])]);
+    }
     if (this.loseAnswers > 0) {
       this.loseAnswers--;
       throw new TypeError('fetch failed (test: the connection dropped)');
@@ -167,23 +215,26 @@ interface Options {
   packager?: unknown;
   /** No publishing client on the server. */
   noClient?: boolean;
+  /** The video's size (default: 200,000 bytes). */
+  videoBytes?: number;
 }
 
 function studio(o: Options) {
-  const video = randomBytes(200_000);
+  const video = randomBytes(o.videoBytes ?? 200_000);
   const thumbnail = o.thumbnail === undefined ? new Uint8Array(randomBytes(2_000)) : o.thumbnail;
   const files = new Map<string, Uint8Array>([['videos/the-video.mp4', video]]);
   if (thumbnail) files.set('images/thumb.png', thumbnail);
   const gets: string[] = [];
   const streamed: string[] = [];
-  const hooks = { onDownloaded: null as (() => void | Promise<void>) | null };
+  const hooks = { onFetch: null as ((signal: AbortSignal | undefined) => void | Promise<void>) | null, onDownloaded: null as (() => void | Promise<void>) | null };
   /** Where each video was downloaded to: gone once its upload has ended. */
   const paths: string[] = [];
   const storage = {
     info: { name: 'test', mock: true },
     get: async (key: string) => (gets.push(key), files.get(key)!),
-    getToFile: async (key: string, path: string) => {
+    getToFile: async (key: string, path: string, opts?: { signal?: AbortSignal }) => {
       streamed.push(key);
+      await hooks.onFetch?.(opts?.signal);
       await writeFile(path, files.get(key)!);
       paths.push(path);
       await hooks.onDownloaded?.();
@@ -243,6 +294,7 @@ function studio(o: Options) {
     animationRender: table(episode ? [] : [{ id: 'render-1', projectId, asset: { storageKey: 'videos/the-video.mp4' } }]),
     videoPackage: table([{ id: packageId, episodeCutId: episode ? cutId : null, description: 'A film (test).', tags: ['history'], thumbnailAssetId, thumbnails: thumbnailAssetId ? [{ layout: 'subject-dominant', assetId: thumbnailAssetId, text: 'IT NEVER HAPPENED', paysOff: true }] : [] }]),
     mediaAsset: table(thumbnailAssetId ? [{ id: thumbnailAssetId, storageKey: 'images/thumb.png', mimeType: 'image/png' }] : []),
+    channel: table([{ id: CHANNEL, slug: CHANNEL, name: 'Say What? (test)', status: 'ACTIVE' }]),
     channelConnection: table([{ channelId: CHANNEL, status: 'CONNECTED', lastError: null, externalChannelId: 'UC-test', externalTitle: 'Say What? (test)', refreshTokenEnc: seal(o.sealedWith ?? KEY, 'refresh-token') }]),
     episodeCut: table(
       episode
@@ -254,7 +306,7 @@ function studio(o: Options) {
   };
   const db = { ...tables, $transaction: async <T>(run: (tx: unknown) => Promise<T>) => run(tables) } as unknown as Database;
   const platform = new Platform();
-  const publisher = new Publisher({
+  const start = () => new Publisher({
     db,
     providers: { storage: storage as unknown as ProviderSet['storage'] },
     packager: (o.packager ?? {}) as never,
@@ -263,7 +315,11 @@ function studio(o: Options) {
     youtube: o.noClient ? null : new YouTubeClient({ clientId: 'test-client', clientSecret: 'test-secret', fetch: platform.fetch }),
     uploadHeartbeatMs: 3_600_000,
     saveRetryMs: [1, 1, 1],
+    stopGraceMs: { send: 20, answer: 200 },
   });
+  let publisher = start();
+  /** The server starts again: another process on the same database, storage and platform. */
+  const restart = () => void (publisher = start());
   const row = () => tables.publication.rows[0]!;
   /** The loop looks once (as its timer does). */
   const tick = async () => {
@@ -281,7 +337,11 @@ function studio(o: Options) {
     tables.videoPackage.rows[0]!.description = description;
     if (episode) (tables.projectEvent.rows[0]!.data as Row).description = description;
   };
-  return { tables, platform, publisher, row, tick, dueNow, leftUploading, steps, step, describe, video, thumbnail, gets, streamed, hooks, paths, publicationId, projectId, cutId, packageId };
+  /** What each wait was for, as the publication's events say. */
+  const waits = () => tables.projectEvent.rows.filter((e) => e.type === PUBLICATION_UPLOAD_WAIT).map((e) => (e.data as { wait: { attempt: number; of: string; why: string } }).wait).map((w) => `${w.attempt}:${w.of}:${w.why}`);
+  /** Minutes until the publication's next try, to the nearest one. */
+  const waitMinutes = () => Math.round(((row().notBefore as Date).getTime() - Date.now()) / 60_000);
+  return { tables, platform, get publisher() { return publisher; }, restart, waits, waitMinutes, row, tick, dueNow, leftUploading, steps, step, describe, video, thumbnail, gets, streamed, hooks, paths, publicationId, projectId, cutId, packageId };
 }
 
 const KINDS = ['film', 'episode'] as const;
@@ -294,8 +354,8 @@ describe("a film's upload goes the way an episode's does (KI-922)", () => {
       const s = studio({ kind });
       await s.tick();
       expect(s.row(), kind).toMatchObject({ status: 'PUBLISHED', attempts: 1, externalVideoId: 'video-1', url: 'https://www.youtube.com/watch?v=video-1', thumbnailSet: true, error: null });
-      expect(s.platform.kinds()).toEqual(['token', 'session', 'put', 'token', 'thumbnail']);
-      const put = s.platform.requests[2]!.init;
+      expect(s.platform.kinds()).toEqual(['token', 'token', 'session', 'put', 'token', 'thumbnail']);
+      const put = s.platform.requests[3]!.init;
       expect(put).toMatchObject({ method: 'PUT', duplex: 'half', redirect: 'error', headers: { authorization: 'Bearer access-token', 'content-type': 'video/mp4', 'content-length': String(s.video.byteLength) } });
       expect(put.body).not.toBeInstanceOf(Uint8Array);
       expect(s.platform.received).toEqual([s.video.byteLength]);
@@ -305,12 +365,12 @@ describe("a film's upload goes the way an episode's does (KI-922)", () => {
       expect(s.paths).toHaveLength(1);
       expect(existsSync(s.paths[0]!)).toBe(false);
       // What goes with it: a film's from its publication and package, an episode's from Gate 2's record.
-      const meta = JSON.parse(String(s.platform.requests[1]!.init.body)) as { snippet: Record<string, unknown>; status: Record<string, unknown> };
+      const meta = JSON.parse(String(s.platform.requests[2]!.init.body)) as { snippet: Record<string, unknown>; status: Record<string, unknown> };
       expect(meta.snippet).toMatchObject({ title: 'The Tulip Crash That Never Happened', description: kind === 'film' ? 'A film (test).' : 'What Gate 2 approved (test).', tags: kind === 'film' ? ['history'] : ['history', 'tulips'], categoryId: '27', defaultLanguage: 'en' });
       expect(meta.status).toMatchObject({ privacyStatus: 'unlisted' });
       // A second look sends nothing.
       await s.tick();
-      expect(s.platform.requests).toHaveLength(5);
+      expect(s.platform.requests).toHaveLength(6);
     }
   });
 
@@ -328,7 +388,7 @@ describe("a film's upload goes the way an episode's does (KI-922)", () => {
       await s.tick();
       await s.tick();
       expect(s.platform.received).toHaveLength(1);
-      expect(s.platform.kinds()).toEqual(['token', 'session', 'put']);
+      expect(s.platform.kinds()).toEqual(['token', 'token', 'session', 'put']);
       expect(s.row().status).toBe('FAILED');
     }
     expect(CHECK_FOR_A_COPY_FILM).toBe('The platform may already hold a copy of this video: look at the channel in YouTube Studio. Once it holds no copy (or you removed it), approve the video again');
@@ -567,7 +627,7 @@ describe('a stored sign-in that cannot be decrypted (KI-919)', () => {
     s.platform.thumbnailAnswers = [() => new Response('backend error (test)', { status: 503 })];
     await s.tick();
     expect(s.row()).toMatchObject({ status: 'WAITING', attempts: 1, externalVideoId: 'video-1' });
-    expect(s.platform.kinds()).toEqual(['token', 'session', 'put', 'token', 'thumbnail']);
+    expect(s.platform.kinds()).toEqual(['token', 'token', 'session', 'put', 'token', 'thumbnail']);
     // The key is wrong at the thumbnail's next try (a deploy): it was published without its thumbnail at once.
     s.tables.channelConnection.rows[0]!.refreshTokenEnc = seal(randomBytes(32), 'refresh-token');
     s.dueNow();
@@ -579,14 +639,14 @@ describe('a stored sign-in that cannot be decrypted (KI-919)', () => {
     // Not a failure of the connection for a person, and nothing was asked of the platform with a sign-in it could not
     // read.
     expect(s.tables.channelConnection.rows[0]).toMatchObject({ status: 'CONNECTED', lastError: null });
-    expect(s.platform.kinds().slice(5)).toEqual([]);
+    expect(s.platform.kinds().slice(6)).toEqual([]);
     expect(uploadWaitWords({ error: String(s.row().error), videoOut: true, when: '' }).key).toBe('thumbnail');
     // The key is back: the thumbnail is set, and the video went out once.
     s.tables.channelConnection.rows[0]!.refreshTokenEnc = seal(KEY, 'refresh-token');
     s.dueNow();
     await s.tick();
     expect(s.row()).toMatchObject({ status: 'PUBLISHED', attempts: 3, externalVideoId: 'video-1', thumbnailSet: true, error: null });
-    expect(s.platform.kinds().slice(5)).toEqual(['token', 'thumbnail']);
+    expect(s.platform.kinds().slice(6)).toEqual(['token', 'thumbnail']);
     expect(s.platform.received).toHaveLength(1);
   });
 
@@ -611,7 +671,7 @@ describe('a stored sign-in that cannot be decrypted (KI-919)', () => {
     expect(note).not.toMatch(/approve|nothing was sent|password|\bkey\b/i);
     expect(s.tables.channelConnection.rows[0]).toMatchObject({ status: 'CONNECTED', lastError: null });
     expect(s.platform.received).toHaveLength(1);
-    expect(s.platform.kinds().slice(5)).toEqual([]);
+    expect(s.platform.kinds().slice(6)).toEqual([]);
     // The owner reads it as the thumbnail's matter, with what to do.
     expect(thumbnailFailureDetails(note)).toBe(`${THUMBNAIL_FAILURE_WORDS.rules.find((r) => r.key === 'unreadable')!.words} ${UPLOAD_FAILURE_WORDS.kept}`);
   });
@@ -653,17 +713,17 @@ describe('text the platform would refuse stops the upload before anything is fet
       s.describe(atTheLimit);
       await s.tick();
       expect(s.row(), kind).toMatchObject({ status: 'PUBLISHED', externalVideoId: 'video-1' });
-      const meta = JSON.parse(String(s.platform.requests[1]!.init.body)) as { snippet: { description: string } };
+      const meta = JSON.parse(String(s.platform.requests[2]!.init.body)) as { snippet: { description: string } };
       expect(meta.snippet.description).toBe(atTheLimit);
     }
   });
 
-  it("refuses a film's package that grew past the limit while its video was fetched, before any request", async () => {
+  it("refuses a film's package that grew past the limit while its video was fetched, before any of it is sent", async () => {
     const s = studio({ kind: 'film' });
     s.hooks.onDownloaded = () => s.describe(`${atTheLimit}a`);
     await s.tick();
     expect(s.row()).toMatchObject({ status: 'FAILED', attempts: 1, externalVideoId: null, error: UPLOAD_TEXT_REFUSED.description });
-    expect(s.platform.requests).toEqual([]);
+    expect(s.platform.kinds()).toEqual(['token']);
     // It was fetched, and never recorded as sending: nothing says a copy may exist.
     expect(s.steps()).toEqual(['1:fetching']);
     expect(existsSync(s.paths[0]!)).toBe(false);
@@ -855,14 +915,14 @@ describe('a thumbnail that could not be set (KI-931)', () => {
         expect(waiting, kind).toMatchObject({ status: 'WAITING', attempts: 1, externalVideoId: 'video-1', url: 'https://www.youtube.com/watch?v=video-1', thumbnailSet: false, uploadedAt: null });
         expect(String(waiting.error).startsWith(`${THUMBNAIL_TRIED_AGAIN} (`)).toBe(true);
         expect((waiting.notBefore as Date).getTime()).toBeGreaterThan(Date.now() + 14 * 60_000);
-        expect(s.platform.kinds()).toEqual(['token', 'session', 'put', 'token', 'thumbnail']);
+        expect(s.platform.kinds()).toEqual(['token', 'token', 'session', 'put', 'token', 'thumbnail']);
         // Not due yet: nothing happens.
         await s.tick();
-        expect(s.platform.requests).toHaveLength(5);
+        expect(s.platform.requests).toHaveLength(6);
         // Due: the run asks for a token and sets the thumbnail. No session, no PUT, no download.
         s.dueNow();
         await s.tick();
-        expect(s.platform.kinds().slice(5)).toEqual(['token', 'thumbnail']);
+        expect(s.platform.kinds().slice(6)).toEqual(['token', 'thumbnail']);
         expect(s.platform.received).toHaveLength(1);
         expect(s.streamed).toHaveLength(1);
         expect(s.platform.thumbnails.map((t) => t.videoId)).toEqual(['video-1', 'video-1']);
@@ -889,22 +949,23 @@ describe('a thumbnail that could not be set (KI-931)', () => {
     expect(s.platform.thumbnails).toHaveLength(4);
   });
 
-  it('does not say "even after trying again" of a thumbnail tried once: the last of the tries can be its first (review)', async () => {
-    // Three tries ended with the platform too busy to open a session; the fourth sent the video, and the thumbnail failed.
+  it('gives a thumbnail four tries of its own, however many its video took (KI-990)', async () => {
+    // Three tries ended with the platform too busy to open a session; the fourth sent the video, and the thumbnail
+    // failed: it was given up there, at its first try.
     const s = studio({ kind: 'episode' });
     s.platform.sessionAnswers = [busy, busy, busy];
-    s.platform.thumbnailAnswers = [busy];
-    for (let attempt = 1; attempt <= 4; attempt++) {
+    s.platform.thumbnailAnswers = [busy, busy, busy, busy];
+    for (let attempt = 1; attempt <= 7; attempt++) {
       s.dueNow();
       await s.tick();
-      expect(s.row().attempts).toBe(attempt);
+      expect(s.row(), String(attempt)).toMatchObject({ attempts: attempt, status: attempt < 7 ? 'WAITING' : 'PUBLISHED' });
     }
-    expect(s.platform.thumbnails).toHaveLength(1);
-    expect(s.row()).toMatchObject({ status: 'PUBLISHED', thumbnailSet: false, externalVideoId: 'video-1', error: 'the thumbnail could not be set (the platform answered 503 (backend error (test)))' });
-    expect(thumbnailFailureDetails(String(s.row().error))).toBe(`The thumbnail could not be sent to YouTube. Set it in YouTube Studio. ${UPLOAD_FAILURE_WORDS.kept}`);
+    expect(s.platform.thumbnails).toHaveLength(4);
+    expect(s.row()).toMatchObject({ thumbnailSet: false, externalVideoId: 'video-1', error: 'the thumbnail could not be set, even after trying again (the platform answered 503 (backend error (test)))' });
     expect(s.platform.received).toHaveLength(1);
-    // A refusal at the first try says nothing of trying again either.
+    // A refusal at the first try says nothing of trying again.
     expect(thumbnailNote('the platform refused it: 403 forbidden', false)).toBe('the thumbnail could not be set (the platform refused it: 403 forbidden)');
+    expect(thumbnailFailureDetails('the thumbnail could not be set (the platform answered 503 (busy))')).toBe(`The thumbnail could not be sent to YouTube. Set it in YouTube Studio. ${UPLOAD_FAILURE_WORDS.kept}`);
   });
 
   it('records the real reason of a refusal, and publishes without the thumbnail at once', async () => {
@@ -918,7 +979,7 @@ describe('a thumbnail that could not be set (KI-931)', () => {
       expect(done.error).not.toMatch(/phone-verified/);
       s.dueNow();
       await s.tick();
-      expect(s.platform.requests).toHaveLength(5);
+      expect(s.platform.requests).toHaveLength(6);
     }
   });
 
@@ -936,7 +997,7 @@ describe('a thumbnail that could not be set (KI-931)', () => {
     expect(s.row().error).toMatch(/^the thumbnail could not be set, even after trying again \(the channel is not connected to its publishing account any more/);
     expect(thumbnailFailureDetails(String(s.row().error))).toBe(`${THUMBNAIL_FAILURE_WORDS.rules.find((r) => r.key === 'signIn')!.words} ${UPLOAD_FAILURE_WORDS.kept}`);
     expect(s.platform.received).toHaveLength(1);
-    expect(s.platform.kinds().slice(5)).toEqual([]);
+    expect(s.platform.kinds().slice(6)).toEqual([]);
   });
 
   it('sends a stored thumbnail over the limit as a JPEG under it, and a light one as it is', async () => {
@@ -962,7 +1023,7 @@ describe('a thumbnail that could not be set (KI-931)', () => {
     const s = studio({ kind: 'film', thumbnail: null });
     await s.tick();
     expect(s.row()).toMatchObject({ status: 'PUBLISHED', thumbnailSet: false, error: null });
-    expect(s.platform.kinds()).toEqual(['token', 'session', 'put']);
+    expect(s.platform.kinds()).toEqual(['token', 'token', 'session', 'put']);
   });
 });
 
@@ -975,11 +1036,11 @@ describe('an upload interrupted before anything was sent (KI-110)', () => {
     s.hooks.onDownloaded = () => void seen.push(`downloaded after ${s.steps().join(',')}`);
     s.platform.onRequest = (kind) => void seen.push(`${kind} after ${s.steps().join(',')}`);
     await s.tick();
-    expect(seen).toEqual(['downloaded after 1:fetching', 'token after 1:fetching', 'session after 1:fetching,1:sending', 'put after 1:fetching,1:sending', 'token after 1:fetching,1:sending', 'thumbnail after 1:fetching,1:sending']);
+    expect(seen).toEqual(['token after 1:fetching', 'downloaded after 1:fetching', 'token after 1:fetching', 'session after 1:fetching,1:sending', 'put after 1:fetching,1:sending', 'token after 1:fetching,1:sending', 'thumbnail after 1:fetching,1:sending']);
     // The records name the publication under `upload`, never at the top level (where Gate 2's record names its own).
     const records = s.tables.projectEvent.rows.filter((e) => e.type === PUBLICATION_UPLOAD_STEP);
     expect(records.map((e) => e.data)).toEqual([{ upload: { publication: s.publicationId, attempt: 1, step: 'fetching' } }, { upload: { publication: s.publicationId, attempt: 1, step: 'sending' } }]);
-    expect(records.map((e) => e.message)).toEqual(['The upload to YouTube started: the video is being fetched from storage (try 1).', 'The video is being sent to YouTube (try 1).']);
+    expect(records.map((e) => e.message)).toEqual(['The upload to YouTube started: the sign-in is checked and the video fetched from storage (try 1).', 'The video is being sent to YouTube (try 1).']);
   });
 
   it('starts again by itself when the restart came while the video was only being fetched, and sends it once', async () => {
@@ -1099,17 +1160,17 @@ describe('an upload interrupted before anything was sent (KI-110)', () => {
   it('sends nothing when the publication is taken from the run at the last moment, or when the record of sending cannot be written', async () => {
     // Taken (here: failed as interrupted by another process) between the last look and the first request.
     const taken = studio({ kind: 'episode' });
-    taken.platform.onRequest = (kind) => void (kind === 'token' && Object.assign(taken.row(), { status: 'FAILED', error: 'taken (test)' }));
+    taken.platform.onRequest = (kind) => void (kind === 'token' && taken.paths.length && Object.assign(taken.row(), { status: 'FAILED', error: 'taken (test)' }));
     await taken.tick();
-    expect(taken.platform.kinds()).toEqual(['token']);
+    expect(taken.platform.kinds()).toEqual(['token', 'token']);
     expect(taken.row()).toMatchObject({ status: 'FAILED', error: 'taken (test)', externalVideoId: null });
     expect(taken.steps()).toEqual(['1:fetching']);
 
     // A video's id appeared on it meanwhile: it is not this run's to send.
     const held = studio({ kind: 'film' });
-    held.platform.onRequest = (kind) => void (kind === 'token' && Object.assign(held.row(), { externalVideoId: 'video-other' }));
+    held.platform.onRequest = (kind) => void (kind === 'token' && held.paths.length && Object.assign(held.row(), { externalVideoId: 'video-other' }));
     await held.tick();
-    expect(held.platform.kinds()).toEqual(['token']);
+    expect(held.platform.kinds()).toEqual(['token', 'token']);
     expect(held.platform.received).toEqual([]);
     // Nothing is written on it either: it stays the claim it was (never failed, never waiting to send), holding that
     // video, with no record of sending.
@@ -1120,7 +1181,7 @@ describe('an upload interrupted before anything was sent (KI-110)', () => {
     held.leftUploading(1);
     await held.tick();
     expect(held.row()).toMatchObject({ status: 'PUBLISHED', attempts: 2, externalVideoId: 'video-other', thumbnailSet: true });
-    expect(held.platform.kinds()).toEqual(['token', 'token', 'thumbnail']);
+    expect(held.platform.kinds()).toEqual(['token', 'token', 'token', 'thumbnail']);
     expect(held.platform.received).toEqual([]);
     expect(held.platform.thumbnails.map((t) => t.videoId)).toEqual(['video-other']);
 
@@ -1132,7 +1193,420 @@ describe('an upload interrupted before anything was sent (KI-110)', () => {
       return create(a);
     };
     await unwritten.tick();
-    expect(unwritten.platform.kinds()).toEqual(['token']);
+    expect(unwritten.platform.kinds()).toEqual(['token', 'token']);
     expect(unwritten.row()).toMatchObject({ status: 'WAITING', attempts: 1, externalVideoId: null, error: 'The database is away (test)' });
+  });
+});
+
+// ── KI-990: one upload, one video ───────────────────────────────────────────
+
+describe('a stop of the server neither loses nor doubles an upload (KI-990)', () => {
+  type Studio = ReturnType<typeof studio>;
+  /** A fetch from storage that ends only when it is cancelled, as the real one does; each that was is counted. */
+  let cancelled = 0;
+  const untilCancelled = (signal: AbortSignal | undefined) =>
+    new Promise<never>((_, reject) =>
+      signal!.addEventListener('abort', () => {
+        cancelled++;
+        reject(new Error('the download was cancelled (test)'));
+      }),
+    );
+  const BEFORE_THE_LAST_BYTE: [string, (s: Studio) => void, string][] = [
+    ['while Google is asked for a token', (s) => (s.platform.onRequest = () => s.publisher.stop()), STOPPED_BEFORE_SENDING],
+    [
+      'during the fetch',
+      (s) => {
+        s.hooks.onFetch = (signal) => {
+          const fetching = untilCancelled(signal);
+          s.publisher.stop();
+          return fetching;
+        };
+      },
+      STOPPED_BEFORE_SENDING,
+    ],
+    ['between the fetch and the send', (s) => (s.hooks.onDownloaded = () => s.publisher.stop()), STOPPED_BEFORE_SENDING],
+    ['while the token is asked for again', (s) => (s.platform.onRequest = () => void (s.paths.length && s.publisher.stop())), STOPPED_BEFORE_SENDING],
+    ['while the upload session is opened', (s) => (s.platform.onRequest = (kind) => void (kind === 'session' && s.publisher.stop())), STOPPED_BEFORE_SENDING],
+    ['in the middle of the send', (s) => ((s.platform.stall = { at: 'middle' }), (s.platform.onStall = () => s.publisher.stop())), STOPPED_WHILE_SENDING],
+  ];
+
+  it('a stop before the last byte leaves it waiting, and the next process sends the one video', async () => {
+    for (const kind of KINDS) {
+      for (const [when, arrange, error] of BEFORE_THE_LAST_BYTE) {
+        const s = studio({ kind, videoBytes: 1_000_000 });
+        const what = `${kind}, ${when}`;
+        arrange(s);
+        cancelled = 0;
+        await s.tick();
+        // The fetch itself is ended, not left to run while the shutdown's time goes by.
+        expect(cancelled, what).toBe(when === 'during the fetch' ? 1 : 0);
+        // The send is on record only where it had begun: a kill right after the stop then leaves no doubt either.
+        expect(s.steps(), what).toEqual(s.platform.kinds().includes('session') ? ['1:fetching', '1:sending'] : ['1:fetching']);
+        expect(s.row(), what).toMatchObject({ status: 'WAITING', attempts: 1, externalVideoId: null, error });
+        expect(error).toMatch(/The upload starts again by itself\.$/);
+        expect((s.row().notBefore as Date).getTime(), what).toBeLessThanOrEqual(Date.now());
+        expect(s.platform.received, what).toEqual([]);
+        expect(s.waits()).toEqual(['1:video:stopped']);
+        expect(s.tables.channelConnection.rows[0]).toMatchObject({ status: 'CONNECTED', lastError: null });
+        for (const path of s.paths) expect(existsSync(path)).toBe(false);
+        expect(uploadWaitWords({ error, videoOut: false, when: '' }).key).toBe('interrupted');
+        // The process that was told to stop takes nothing up again, though the publication is due.
+        const asked = s.platform.requests.length;
+        s.platform.onRequest = s.platform.onStall = s.hooks.onFetch = s.hooks.onDownloaded = null;
+        await s.tick();
+        expect(s.platform.requests, what).toHaveLength(asked);
+        expect(s.row().status).toBe('WAITING');
+        s.restart();
+        await s.tick();
+        expect(s.row(), what).toMatchObject({ status: 'PUBLISHED', attempts: 2, externalVideoId: 'video-1', thumbnailSet: true, error: null });
+        await s.tick();
+        expect(s.platform.received, what).toEqual([1_000_000]);
+      }
+    }
+  });
+
+  it('waits for the answer to a video sent whole: the video is kept, and the next process sets its thumbnail only', async () => {
+    for (const kind of KINDS) {
+      const s = studio({ kind });
+      // The answer comes later than a video still on its way would have been cut off.
+      s.platform.stall = { at: 'end', endsAfterMs: 60 };
+      s.platform.onStall = () => s.publisher.stop();
+      await s.tick();
+      expect(s.row(), kind).toMatchObject({ status: 'WAITING', attempts: 1, externalVideoId: 'video-1', thumbnailSet: false, error: INTERRUPTED_AFTER_VIDEO });
+      expect(s.waits()).toEqual(['1:thumbnail:stopped']);
+      expect(s.platform.thumbnails).toEqual([]);
+      // It is not even read: that is the next process's to do.
+      expect(s.gets).toEqual([]);
+      s.restart();
+      await s.tick();
+      expect(s.row(), kind).toMatchObject({ status: 'PUBLISHED', attempts: 2, externalVideoId: 'video-1', thumbnailSet: true, error: null });
+      expect(s.platform.received).toHaveLength(1);
+      expect(s.streamed).toHaveLength(1);
+    }
+  });
+
+  it('a video sent whole without an answer in time ends in doubt, and no process sends it again', async () => {
+    for (const kind of KINDS) {
+      const s = studio({ kind });
+      s.platform.stall = { at: 'end' };
+      s.platform.onStall = () => s.publisher.stop();
+      await s.tick();
+      expect(s.row(), kind).toMatchObject({ status: 'FAILED', attempts: 1, notBefore: null, externalVideoId: null });
+      expect(s.row().error).toBe(`the whole video was sent, and the platform's answer was lost (the server restarted before the answer came). ${kind === 'film' ? CHECK_FOR_A_COPY_FILM : CHECK_FOR_A_COPY}`);
+      s.restart();
+      s.dueNow();
+      await s.tick();
+      expect(s.platform.received).toHaveLength(1);
+    }
+  });
+
+  it('a stop never fails an upload, however many tries it has had', async () => {
+    const s = studio({ kind: 'episode' });
+    s.row().attempts = 40;
+    s.hooks.onDownloaded = () => s.publisher.stop();
+    await s.tick();
+    expect(s.row()).toMatchObject({ status: 'WAITING', attempts: 41, error: STOPPED_BEFORE_SENDING });
+    expect(s.platform.received).toEqual([]);
+  });
+
+  it('takes up nothing new once it is stopping: not the next publication that is due, and none at all after the stop', async () => {
+    const s = studio({ kind: 'film', thumbnail: null });
+    s.tables.publication.rows.push({ ...s.row(), id: randomUUID() });
+    // The stop comes as the first one's last write is made.
+    s.platform.stall = { at: 'end', endsAfterMs: 1 };
+    s.platform.onStall = () => s.publisher.stop();
+    await s.tick();
+    expect(s.tables.publication.rows.map((r) => [r.status, r.attempts])).toEqual([['PUBLISHED', 1], ['SCHEDULED', 0]]);
+    s.publisher.stop();
+    await s.publisher.settled();
+    expect(s.platform.received).toHaveLength(1);
+    s.restart();
+    await s.tick();
+    expect(s.tables.publication.rows.map((r) => r.status)).toEqual(['PUBLISHED', 'PUBLISHED']);
+    expect(s.platform.received).toHaveLength(2);
+  });
+
+  it('sends nothing after the restart when the approval no longer stands', async () => {
+    const s = studio({ kind: 'episode' });
+    s.hooks.onDownloaded = () => s.publisher.stop();
+    await s.tick();
+    expect(s.row().status).toBe('WAITING');
+    s.tables.approval.rows[0]!.decision = 'REJECTED';
+    s.restart();
+    await s.tick();
+    expect(s.row()).toMatchObject({ status: 'FAILED', error: 'cut v1 has no Gate 2 approval: an episode is uploaded only as its cut approved at Gate 2' });
+    expect(s.platform.received).toEqual([]);
+  });
+});
+
+describe('how often an upload is tried (KI-990)', () => {
+  const busy = () => new Response('backend error (test)', { status: 503 });
+  const quota = () => new Response('{"error":{"errors":[{"reason":"quotaExceeded"}]}}', { status: 403 });
+  const wait = (attempt: number, why: UploadWait['why'], of: UploadWait['of'] = 'video'): UploadWait => ({ publication: 'p', attempt, of, why });
+  const minutes = (next: { waitMs: number } | null) => (next ? next.waitMs / 60_000 : null);
+
+  it('waits long for the platform, four tries for anything else, and counts neither a limit nor a stop', () => {
+    const platform = new PublishError('TRANSIENT', 'the platform answered 503 (busy)');
+    const disk = new Error('ENOSPC: no space left on device');
+    const all = (n: number, why: UploadWait['why']) => Array.from({ length: n }, (_, i) => wait(i + 1, why));
+    expect(Array.from({ length: 12 }, (_, i) => minutes(nextUploadTry(platform, i + 1, all(i, 'platform'))))).toEqual([15, 15, 15, 30, 60, 120, 120, 120, 120, 120, 120, null]);
+    expect(Array.from({ length: 4 }, (_, i) => minutes(nextUploadTry(disk, i + 1, all(i, 'other'))))).toEqual([15, 15, 15, null]);
+    // Limits, stops and the platform's faults before it leave the other sort's tries as they were.
+    expect(nextUploadTry(platform, 31, all(30, 'limit'))).toEqual({ why: 'platform', waitMs: 15 * 60_000 });
+    expect(nextUploadTry(disk, 31, [...all(20, 'limit'), ...Array.from({ length: 10 }, (_, i) => wait(21 + i, 'platform'))])).toEqual({ why: 'other', waitMs: 15 * 60_000 });
+    // An attempt that left no record (a kill, or an older version) is one of the four.
+    expect(nextUploadTry(disk, 4, [])).toBeNull();
+    expect(nextUploadTry(platform, 4, [])).toEqual({ why: 'platform', waitMs: 15 * 60_000 });
+    for (const attempt of [1, 50]) {
+      expect(nextUploadTry(new PublishError('LIMIT', ''), attempt, [])).toEqual({ why: 'limit', waitMs: 2 * 3_600_000 });
+      expect(nextUploadTry(new PublishError('QUOTA', ''), attempt, [])).toEqual({ why: 'limit', waitMs: 6 * 3_600_000 });
+      expect(nextUploadTry(new PublishError('STOPPED', ''), attempt, [])).toEqual({ why: 'stopped', waitMs: 0 });
+      // For a person, at once: nothing is sent again by itself.
+      for (const kind of ['AUTH', 'REJECTED', 'UNCONFIRMED'] as const) expect(nextUploadTry(new PublishError(kind, ''), attempt, []), kind).toBeNull();
+    }
+  });
+
+  it('gives a thumbnail its own four tries, waits out a limit twelve times at most, and leaves one a stop cut short', () => {
+    const platform = new PublishError('TRANSIENT', 'the platform answered 503 (busy)');
+    const tried = (n: number, why: UploadWait['why']) => Array.from({ length: n }, (_, i) => wait(10 + i, why, 'thumbnail'));
+    const video = Array.from({ length: 9 }, (_, i) => wait(i + 1, 'platform'));
+    expect([0, 1, 2, 3].map((n) => minutes(nextThumbnailTry(platform, 10 + n, [...video, ...tried(n, 'other')])))).toEqual([15, 15, 15, null]);
+    const limit = new PublishError('QUOTA', '');
+    expect([0, 10, 11].map((n) => minutes(nextThumbnailTry(limit, 10 + n, tried(n, 'limit'))))).toEqual([360, 360, null]);
+    expect(nextThumbnailTry(platform, 15, tried(5, 'limit'))).toEqual({ why: 'other', waitMs: 15 * 60_000 });
+    expect(nextThumbnailTry(new PublishError('STOPPED', ''), 60, tried(40, 'other'))).toEqual({ why: 'stopped', waitMs: 0 });
+    expect(nextThumbnailTry(new PublishError('REJECTED', ''), 1, [])).toBeNull();
+  });
+
+  it('sends the one video after five answers of a platform that is down', async () => {
+    for (const kind of KINDS) {
+      const s = studio({ kind });
+      s.platform.sessionAnswers = [busy, busy, busy, busy, busy];
+      const waited: number[] = [];
+      for (let attempt = 1; attempt <= 5; attempt++) {
+        await s.tick();
+        expect(s.row(), `${kind} ${attempt}`).toMatchObject({ status: 'WAITING', attempts: attempt, externalVideoId: null, error: 'the platform answered 503 (backend error (test))' });
+        waited.push(s.waitMinutes());
+        s.dueNow();
+      }
+      expect(waited).toEqual([15, 15, 15, 30, 60]);
+      expect(s.platform.received).toEqual([]);
+      await s.tick();
+      expect(s.row(), kind).toMatchObject({ status: 'PUBLISHED', attempts: 6, externalVideoId: 'video-1', thumbnailSet: true });
+      expect(s.platform.received).toHaveLength(1);
+    }
+  });
+
+  it('fails for the owner once the platform has been down for twelve tries, with nothing sent', async () => {
+    const s = studio({ kind: 'episode' });
+    s.platform.sessionAnswers = Array.from({ length: 13 }, () => busy);
+    for (let attempt = 1; attempt <= 12; attempt++) {
+      s.dueNow();
+      await s.tick();
+      expect(s.row().status, String(attempt)).toBe(attempt < 12 ? 'WAITING' : 'FAILED');
+    }
+    expect(s.row()).toMatchObject({ attempts: 12, notBefore: null, externalVideoId: null });
+    expect(s.row().error).not.toContain('may already hold a copy');
+    expect(s.platform.received).toEqual([]);
+  });
+
+  it('stops after four tries at a fault of its own disk, which waiting does not cure', async () => {
+    for (const kind of KINDS) {
+      const s = studio({ kind });
+      s.hooks.onFetch = () => {
+        throw new Error('ENOSPC: no space left on device, write (test)');
+      };
+      for (let attempt = 1; attempt <= 4; attempt++) {
+        s.dueNow();
+        await s.tick();
+        expect(s.row(), `${kind} ${attempt}`).toMatchObject({ status: attempt < 4 ? 'WAITING' : 'FAILED', attempts: attempt, error: 'ENOSPC: no space left on device, write (test)' });
+      }
+      expect(s.waits()).toEqual(['1:video:other', '2:video:other', '3:video:other']);
+      expect(s.platform.kinds()).toEqual(['token', 'token', 'token', 'token']);
+      expect(s.platform.received).toEqual([]);
+    }
+  });
+
+  it('a wait for the quota uses no try: the platform being busy after six of them is still its first', async () => {
+    const s = studio({ kind: 'episode' });
+    s.platform.sessionAnswers = [quota, quota, quota, quota, quota, quota, busy];
+    for (let attempt = 1; attempt <= 6; attempt++) {
+      s.dueNow();
+      await s.tick();
+      expect(s.row(), String(attempt)).toMatchObject({ status: 'WAITING', attempts: attempt });
+      expect(s.waitMinutes()).toBe(360);
+    }
+    s.dueNow();
+    await s.tick();
+    expect(s.row()).toMatchObject({ status: 'WAITING', attempts: 7 });
+    expect(s.waitMinutes()).toBe(15);
+    s.dueNow();
+    await s.tick();
+    expect(s.row()).toMatchObject({ status: 'PUBLISHED', attempts: 8 });
+    expect(s.platform.received).toHaveLength(1);
+  });
+
+  it('a kill while the video was fetched is not the last try when the tries before it were waits for a limit', async () => {
+    const s = studio({ kind: 'episode' });
+    const waited = (attempt: number) => s.tables.projectEvent.rows.push({ id: randomUUID(), projectId: s.projectId, type: PUBLICATION_UPLOAD_WAIT, message: '(test)', data: { wait: { ...wait(attempt, 'limit'), publication: s.publicationId } } });
+    [1, 2, 3, 4, 5].forEach(waited);
+    s.step(6, 'fetching');
+    s.leftUploading(6);
+    await s.tick();
+    expect(s.row()).toMatchObject({ status: 'PUBLISHED', attempts: 7 });
+    expect(s.platform.received).toHaveLength(1);
+  });
+
+  it('finds a sign-in that Google refuses, or a Google that is down, before it reads the video', async () => {
+    for (const kind of KINDS) {
+      const refused = studio({ kind });
+      refused.platform.tokenAnswers = [() => new Response('{"error":"invalid_grant"}', { status: 400 })];
+      await refused.tick();
+      expect(refused.row(), kind).toMatchObject({ status: 'FAILED', attempts: 1, externalVideoId: null });
+      expect(refused.row().error).toMatch(/^the sign-in no longer works/);
+      expect(refused.tables.channelConnection.rows[0]!.status).toBe('ERROR');
+
+      const down = studio({ kind });
+      down.platform.tokenAnswers = [() => { throw new TypeError('fetch failed (test)'); }];
+      await down.tick();
+      expect(down.row(), kind).toMatchObject({ status: 'WAITING', attempts: 1, error: 'YouTube could not be reached (fetch failed (test))' });
+      expect(down.tables.channelConnection.rows[0]!.status).toBe('CONNECTED');
+      for (const s of [refused, down]) {
+        expect(s.streamed, kind).toEqual([]);
+        expect(s.platform.kinds()).toEqual(['token']);
+        expect(s.platform.received).toEqual([]);
+      }
+    }
+  });
+
+  it('a sign-in without the permission to upload is the sign-in’s failure, and the owner is asked to connect again', async () => {
+    const s = studio({ kind: 'episode' });
+    s.platform.sessionAnswers = [() => new Response('{"error":{"errors":[{"reason":"insufficientPermissions"}]}}', { status: 403 })];
+    await s.tick();
+    expect(s.row()).toMatchObject({ status: 'FAILED', attempts: 1, externalVideoId: null });
+    expect(s.tables.channelConnection.rows[0]!.status).toBe('ERROR');
+    expect(uploadFailureDetails(String(s.row().error))).toBe(`${UPLOAD_FAILURE_WORDS.rules.find((r) => r.key === 'signIn')!.words} ${UPLOAD_FAILURE_WORDS.kept}`);
+    expect(s.platform.received).toEqual([]);
+  });
+});
+
+// ── KI-990: the connection ──────────────────────────────────────────────────
+
+describe('connecting a channel (KI-990)', () => {
+  const connect = async (s: ReturnType<typeof studio>, scope: string | undefined) => {
+    s.platform.tokenAnswers = [() => Response.json({ access_token: 'at', refresh_token: 'new-refresh-token', ...(scope === undefined ? {} : { scope }) })];
+    return s.publisher.completeConnect('code', signState(KEY, { channelId: CHANNEL, redirectUri: 'https://studio.test/callback', at: Date.now() }), 'owner');
+  };
+
+  it('stores a connection only when Google granted the upload and the reading; the statistics are not needed', async () => {
+    for (let given = 0; given < 8; given++) {
+      const scopes = YOUTUBE_SCOPES.filter((_, i) => given & (1 << i));
+      const s = studio({ kind: 'film' });
+      s.tables.channelConnection.rows.length = 0;
+      const uploads = scopes.includes(UPLOAD_SCOPE);
+      const reads = scopes.includes(READ_SCOPE);
+      const what = scopes.join(' ') || 'nothing';
+      if (uploads && reads) {
+        await expect(connect(s, `openid ${what}`), what).resolves.toBe(CHANNEL);
+        expect(s.tables.channelConnection.rows).toMatchObject([{ channelId: CHANNEL, status: 'CONNECTED', externalChannelId: 'UC-test', longUploads: 'allowed', scopes: `openid ${what}` }]);
+        continue;
+      }
+      const refused = expect(connect(s, what), what).rejects;
+      await refused.toMatchObject({
+        kind: 'AUTH',
+        message: uploads ? 'YouTube was connected without permission to see your channel. Connect again and tick every box Google shows.' : 'YouTube was connected without permission to upload. Connect again and tick every box Google shows.',
+      });
+      expect(s.tables.channelConnection.rows, what).toEqual([]);
+      expect(s.platform.kinds()).toEqual(['token']);
+    }
+  });
+
+  it('takes an answer that names no permissions as all of those asked for, and leaves a standing connection as it was when one is refused', async () => {
+    const s = studio({ kind: 'film' });
+    const before = { ...s.tables.channelConnection.rows[0]! };
+    await expect(connect(s, STATISTICS_SCOPE)).rejects.toThrow(/without permission to upload/);
+    expect(s.tables.channelConnection.rows).toEqual([before]);
+    await expect(connect(s, undefined)).resolves.toBe(CHANNEL);
+    expect(s.tables.channelConnection.rows).toHaveLength(1);
+    expect(s.tables.channelConnection.rows[0]!.scopes).toBe(YOUTUBE_SCOPES.join(' '));
+  });
+});
+
+describe('looking at a connected account again (KI-990)', () => {
+  const account = (longUploadsStatus: string | undefined, id = 'UC-test') => () => Response.json({ items: [{ id, snippet: { title: 'Say What? (test)' }, status: longUploadsStatus ? { longUploadsStatus } : {} }] });
+  const LONG_AGO = new Date(Date.now() - 7 * 86_400_000);
+  const connected = (longUploads: string | null = 'eligible') => {
+    const s = studio({ kind: 'episode' });
+    Object.assign(s.tables.channelConnection.rows[0]!, { longUploads, connectedAt: LONG_AGO, checkedAt: LONG_AGO });
+    return Object.assign(s, { conn: () => s.tables.channelConnection.rows[0]! });
+  };
+  afterEach(() => void vi.useRealTimers());
+
+  it('sees an account that was verified by phone after it was connected, without connecting it again', async () => {
+    const s = connected('eligible');
+    const found = await s.publisher.refreshConnection(CHANNEL);
+    expect(found.longUploads).toBe(true);
+    expect(Date.now() - found.checkedAt.getTime()).toBeLessThan(5_000);
+    expect(s.conn()).toMatchObject({ longUploads: 'allowed', checkedAt: found.checkedAt, status: 'CONNECTED' });
+    expect(s.platform.kinds()).toEqual(['token', 'channel']);
+    for (const [status, longUploads] of [['eligible', false], ['disallowed', false], ['allowed', true]] as const) {
+      const other = connected('allowed');
+      other.platform.channelAnswers = [account(status)];
+      expect((await other.publisher.refreshConnection(CHANNEL)).longUploads, status).toBe(longUploads);
+      expect(other.conn().longUploads).toBe(status);
+    }
+  });
+
+  it('asks the platform at most once a minute, and once for questions asked together', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const s = connected();
+    const together = await Promise.all([1, 2, 3].map(() => s.publisher.refreshConnection(CHANNEL)));
+    expect(new Set(together.map((x) => x.checkedAt.getTime())).size).toBe(1);
+    expect(s.platform.kinds()).toEqual(['token', 'channel']);
+    vi.setSystemTime(Date.now() + CONNECTION_CHECK_MIN_MS - 1);
+    expect(await s.publisher.refreshConnection(CHANNEL)).toEqual(together[0]);
+    // Another process reads the same limit from the row.
+    s.restart();
+    expect(await s.publisher.refreshConnection(CHANNEL)).toEqual(together[0]);
+    expect(s.platform.requests).toHaveLength(2);
+    vi.setSystemTime(Date.now() + 1);
+    await s.publisher.refreshConnection(CHANNEL);
+    expect(s.platform.requests).toHaveLength(4);
+    // A look that failed counts too: a platform that is down is not asked at every page read.
+    vi.setSystemTime(Date.now() + CONNECTION_CHECK_MIN_MS);
+    s.platform.tokenAnswers = [() => new Response('busy', { status: 503 })];
+    const checkedAt = s.conn().checkedAt;
+    expect(await s.publisher.refreshConnection(CHANNEL)).toEqual({ longUploads: true, checkedAt });
+    expect(await s.publisher.refreshConnection(CHANNEL)).toEqual({ longUploads: true, checkedAt });
+    expect(s.platform.requests).toHaveLength(5);
+  });
+
+  it('keeps what is stored when the look fails or does not say, with the time the platform last answered', async () => {
+    const failures: [string, (s: ReturnType<typeof connected>) => void][] = [
+      ['the platform is down', (s) => (s.platform.tokenAnswers = [() => new Response('busy', { status: 503 })])],
+      ['no network', (s) => (s.platform.channelAnswers = [() => { throw new TypeError('fetch failed (test)'); }])],
+      ['the account does not say', (s) => (s.platform.channelAnswers = [account(undefined)])],
+      ['another account answers', (s) => (s.platform.channelAnswers = [account('disallowed', 'UC-other')])],
+      ['the sign-in cannot be decrypted here', (s) => (s.conn().refreshTokenEnc = seal(randomBytes(32), 'refresh-token'))],
+    ];
+    for (const [what, arrange] of failures) {
+      const s = connected('allowed');
+      arrange(s);
+      const before = { ...s.conn() };
+      expect(await s.publisher.refreshConnection(CHANNEL), what).toEqual({ longUploads: true, checkedAt: LONG_AGO });
+      expect(s.conn(), what).toEqual(before);
+    }
+  });
+
+  it('marks a sign-in that Google refuses, so that the owner connects again before the approval and not after it', async () => {
+    const s = connected('allowed');
+    s.platform.tokenAnswers = [() => new Response('{"error":"invalid_grant"}', { status: 400 })];
+    expect(await s.publisher.refreshConnection(CHANNEL)).toEqual({ longUploads: true, checkedAt: LONG_AGO });
+    expect(s.conn()).toMatchObject({ status: 'ERROR', longUploads: 'allowed', lastError: expect.stringMatching(/^the sign-in no longer works/) });
+    // Nothing to look at any more: said as Gate 2 says it.
+    await expect(s.publisher.refreshConnection(CHANNEL)).rejects.toThrow('The channel is not connected to its publishing account: connect it on the channel page first');
+    await expect(s.publisher.refreshConnection('no-such-channel')).rejects.toThrow(NotFoundError);
+    // A look never sends anything.
+    expect(s.platform.received).toEqual([]);
   });
 });
