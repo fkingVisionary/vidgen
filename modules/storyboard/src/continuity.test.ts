@@ -40,6 +40,21 @@ describe('characters are the cast, or unnamed', () => {
     expect(notes).toEqual([]);
   });
 
+  it('keeps the rule on a real person\'s likeness when the planner fills the whole list with its own rules', () => {
+    const own = Array.from({ length: 8 }, (_, i) => `Coat ${i + 1} stays buttoned`);
+    const rulesOf = (o: Partial<SubjectProposal>) =>
+      resolveSubject(proposal({ key: 'CS02', name: 'Brandt', kind: 'CHARACTER', rules: own, ...o }), scope, [])!.spec.rules;
+    const real = rulesOf({ castId: 'R1' });
+    expect(real).toHaveLength(8);
+    expect(real.slice(0, 7)).toEqual(own.slice(0, 7));
+    expect(real[7]).toMatch(/no generated likeness/);
+    expect(rulesOf({ castId: 'F1' }).slice(6)).toEqual([
+      'A fictional device: observes real people, never interacts with them',
+      'Never shown in a documented scene',
+    ]);
+    expect(rulesOf({ name: 'Dock workers', anonymous: true }).at(-1)).toMatch(/never named/);
+  });
+
   it('keeps anonymous figures, and drops a named character the architecture does not have (INVENTED_CHARACTER)', () => {
     const notes: string[] = [];
     const crowd = resolveSubject(proposal({ key: 'CS03', name: 'Dock workers', kind: 'CHARACTER', anonymous: true }), scope, notes)!;

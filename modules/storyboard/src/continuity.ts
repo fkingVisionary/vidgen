@@ -56,7 +56,9 @@ export function resolveSubject(p: SubjectProposal, scope: ScriptScope, notes: st
   const castKind = cast?.member.kind ?? null;
   const fictional = cast?.fictional ?? false;
   const basis = subjectBasis({ kind: p.kind, designDetails }, cast);
-  const rules = [...new Set([...p.rules, ...(fictional ? RULES.fictional : cast ? RULES.real : anonymous ? RULES.anonymous : [])])].slice(0, 8);
+  // The product's own rules always stand; a planner that fills the list loses its last ones, never "no likeness".
+  const ours: readonly string[] = fictional ? RULES.fictional : cast ? RULES.real : anonymous ? RULES.anonymous : [];
+  const rules = [...[...new Set(p.rules)].filter((r) => !ours.includes(r)).slice(0, 8 - ours.length), ...ours];
   return {
     key: p.key,
     spec: {
