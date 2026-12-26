@@ -27,6 +27,11 @@ export interface DraftBlock extends ScriptBlockContent {
   rowId?: string;
   /** The text as generated (kept when the editor changes it). */
   generatedText: string;
+  /**
+   * KI-997: the mark of the words the last fact check of this block read (carry.ts, wordsMark), after its own
+   * corrections. Absent: none has, or the version was made before the marks were kept.
+   */
+  factChecked?: string;
   editedBy: string | null;
   editedAt: string | null;
   /** Poses or answers the central question (tracked with the block through patches and edits). */
@@ -131,7 +136,9 @@ function speakerOf(raw: string | null | undefined, scope: ScriptScope): string |
 /**
  * KI-997: the class a block must have for the beats it tells. Only ever the stricter one: told as documented on beats
  * that are all uncertain, it is uncertain (and must be worded so); a framing line that cites the claims of its beats
- * states facts, so it has their class and answers to its rules. Anything else stays, and the rules judge it.
+ * states facts, so it has their class and answers to its rules. Uncertain only when it cites a claim in doubt: that
+ * claim's verdict is what asks for the words, so beside established claims alone a doubt told as fact ("The portrait
+ * was burned in a stove.", citing that it was never found) would pass. Anything else stays, and the rules judge it.
  */
 function classFor(
   b: Pick<DraftBlock, 'infoClass' | 'beatIds' | 'claimKeys'>,
@@ -139,10 +146,11 @@ function classFor(
 ): DraftBlock['infoClass'] {
   const classes = beatClasses(scope, b.beatIds);
   const plain = classes.size > 0 && [...classes].every((c) => c === 'DOCUMENTED' || c === 'UNCERTAIN');
-  if (b.infoClass === 'DOCUMENTED' && plain && !classes.has('DOCUMENTED')) return 'UNCERTAIN';
-  if (b.infoClass === 'FRAMING' && plain && b.claimKeys.length > 0)
-    return classes.has('UNCERTAIN') ? 'UNCERTAIN' : 'DOCUMENTED';
-  return b.infoClass;
+  if (!plain || (b.infoClass !== 'DOCUMENTED' && b.infoClass !== 'FRAMING')) return b.infoClass;
+  const doubtful = b.claimKeys.some((k) => scope.evidence.claim(k)?.verdict !== 'ESTABLISHED');
+  if (b.infoClass === 'FRAMING' && b.claimKeys.length > 0 && !classes.has('UNCERTAIN')) return 'DOCUMENTED';
+  const uncertain = b.infoClass === 'FRAMING' ? classes.has('UNCERTAIN') : !classes.has('DOCUMENTED');
+  return uncertain && doubtful ? 'UNCERTAIN' : b.infoClass;
 }
 
 /**

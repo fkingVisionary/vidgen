@@ -1,8 +1,9 @@
 import type { RuntimeTarget } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
+import { wordsMark } from './carry.ts';
 import { allBlocks } from './draft.ts';
 import { checkScript, isBlocking } from './rules.ts';
-import { issueResolution, reviewPatch, reviewSummary } from './review.ts';
+import { issueResolution, reviewPatch, reviewSummary, type ReviewerPatch } from './review.ts';
 import type { ScriptPatch, WriterBlock } from './schemas.ts';
 import { syntheticDraft, syntheticScope } from './testing.ts';
 
@@ -280,7 +281,7 @@ const birds = () =>
 
 describe('a good change beside a fault that is not its own (KI-997)', () => {
   const ctx = { scope: expedition, target: TARGET, allowed: ALL, base: null };
-  const review = (draft: ReturnType<typeof birds>, patch: Partial<ScriptPatch>) =>
+  const review = (draft: ReturnType<typeof birds>, patch: Partial<ReviewerPatch>) =>
     reviewPatch(draft, { edits: [], removals: [], insertions: [], ...patch }, 'FACT_CHECKER', ctx);
   const stops = (draft: ReturnType<typeof birds>) =>
     checkScript(draft, expedition, { target: TARGET })
@@ -290,7 +291,8 @@ describe('a good change beside a fault that is not its own (KI-997)', () => {
   it('keeps a true correction that turns up a fault in a block it does not touch, and notes it', () => {
     expect(stops(birds())).toEqual([]);
     const right = 'Vale reported 986 birds killed, with 9,860 rounds.';
-    const r = review(birds(), { edits: [edit('3.1', right, 'Birds, not soldiers.')] });
+    const issues = [{ ref: 'Block 3.1', severity: 'CRITICAL' as const }];
+    const r = review(birds(), { issues, edits: [edit('3.1', right, 'Birds, not soldiers.')] });
     expect(r.changes[0]).toMatchObject({
       status: 'ACCEPTED',
       rejectionReason: null,
@@ -301,6 +303,7 @@ describe('a good change beside a fault that is not its own (KI-997)', () => {
     expect(stops(r.draft)).toEqual(['ASSERTION_UNCITED 2.1']);
     // Nor does it hide a later change's own fault in that block, or throw out a good one beside it.
     const both = review(birds(), {
+      issues,
       edits: [
         edit('3.1', right, 'Birds, not soldiers.'),
         edit('1.2', 'The farmers paid for all the food.', 'Fuller.'),
@@ -309,6 +312,34 @@ describe('a good change beside a fault that is not its own (KI-997)', () => {
     });
     expect(both.changes.map((c) => c.status)).toEqual(['ACCEPTED', 'ACCEPTED', 'REJECTED']);
     expect(both.changes[2]!.rejectionReason).toContain('1950');
+  });
+
+  it('refuses the fact checker’s correction of a minor point for such a fault: the version would stop for it', () => {
+    const right = edit('3.1', 'Vale reported 986 birds killed, with 9,860 rounds.', 'Birds, not soldiers.');
+    const outcome = (issues?: ReviewerPatch['issues']) =>
+      review(birds(), { edits: [right], ...(issues ? { issues } : {}) }).changes[0]!.status;
+    expect(outcome([{ ref: '3.1', severity: 'MAJOR' }])).toBe('ACCEPTED');
+    expect(outcome([{ ref: '3.1', severity: 'MINOR' }])).toBe('REJECTED');
+    // Something serious in another block, or in none it names, is no reason either.
+    expect(outcome([{ ref: '1.2', severity: 'CRITICAL' }])).toBe('REJECTED');
+    expect(outcome([{ ref: null, severity: 'CRITICAL' }])).toBe('REJECTED');
+    expect(outcome()).toBe('REJECTED');
+  });
+
+  it('marks the words the fact checker read, with its corrections, and only in the sections it read', () => {
+    const right = 'Vale reported 986 birds killed, with 9,860 rounds.';
+    const patch = { edits: [edit('3.1', right, 'Birds.')], removals: [], insertions: [] };
+    const issues = [{ ref: '3.1', severity: 'MAJOR' as const }];
+    const read = { ...ctx, allowed: new Set([2, 3]) };
+    const r = reviewPatch(birds(), { ...patch, issues }, 'FACT_CHECKER', read);
+    expect(allBlocks(r.draft).map((b) => [b.key, b.factChecked])).toEqual([
+      ['1.1', undefined],
+      ['1.2', undefined],
+      ['2.1', wordsMark(DAM)],
+      ['3.1', wordsMark(right)],
+    ]);
+    const edited = reviewPatch(birds(), patch, 'SCRIPT_EDITOR', read);
+    expect(allBlocks(edited.draft).some((b) => b.factChecked !== undefined)).toBe(false);
   });
 
   it('refuses a line that only reads better for a fault it turns up anywhere', () => {
@@ -333,6 +364,7 @@ describe('a good change beside a fault that is not its own (KI-997)', () => {
 
   it('refuses a change that drops the claim its own block needs', () => {
     const r = review(birds(), {
+      issues: [{ ref: '3.1', severity: 'MAJOR' }],
       edits: [edit('3.1', 'Vale reported 986 birds killed, with 9,860 rounds.', 'Tidier.', { claimKeys: [] })],
     });
     // Its figures bring the claim back; without them nothing does.
@@ -346,12 +378,12 @@ describe('a good change beside a fault that is not its own (KI-997)', () => {
   it('reads a block reference in the forms a model gives it back, and no other', () => {
     const fix = 'Vale reported 986 birds killed, with 9,860 rounds.';
     for (const ref of ['3.1', ' 3.1 ', '[3.1]', 'Block 3.1', 'S3.1', '3.1.', '"3.1"', 'block [3.1]']) {
-      const r = review(birds(), { edits: [edit(ref, fix, 'Birds.')] });
+      const r = review(birds(), { issues: [{ ref, severity: 'CRITICAL' }], edits: [edit(ref, fix, 'Birds.')] });
       expect(r.changes[0], ref).toMatchObject({ status: 'ACCEPTED', ref: '3.1', savedRef: '3.1' });
       expect(issueResolution(ref, r), ref).toEqual({ ref: '3.1', resolution: 'fixed by its own change (F1)' });
     }
     for (const ref of ['3.11', '3', 'S3', '3.1 and 1.2', 'the third block']) {
-      const r = review(birds(), { edits: [edit(ref, fix, 'Birds.')] });
+      const r = review(birds(), { issues: [{ ref, severity: 'CRITICAL' }], edits: [edit(ref, fix, 'Birds.')] });
       expect(r.changes[0], ref).toMatchObject({ status: 'SKIPPED' });
       expect(issueResolution(ref, r), ref).toEqual({ ref, resolution: 'open: left for the editor' });
     }

@@ -1,5 +1,5 @@
 import { checkFigures, isYear } from '@docengine/story/shared';
-import { currenciesOf, moneyContexts, moneyMentions } from '@docengine/writing';
+import { currenciesOf, moneyContexts, moneyMentions, parseAmount } from '@docengine/writing';
 import type { ScriptScope } from './scope.ts';
 
 const comparisonsByScope = new WeakMap<ScriptScope, RegExp[]>();
@@ -47,10 +47,48 @@ const DAY_OF_MONTH = new RegExp(
   'gi',
 );
 
+/** Words that say a number close after them is money, whatever the coin ("got fifty kronor", "paid seventy"). */
+const PAYS =
+  'paid|pay|pays|cost|costs|got|gets|gave|gives|sold|bought|offered|asked|bid|earned|owed|spent|stole|worth|price|' +
+  'sum|bribe|reward|fee|fine';
+const NO_SUM_AFTER = 'at|by|in|on|to|after|before|until|than';
+const COIN = /^(?:quid|bucks?|grand|cash)$/;
+const SPANS =
+  '(?:seconds?|minutes?|hours?|days?|nights?|weeks?|months?|years?|decades?|centur(?:y|ies)|times|per|percent)';
+const SPAN = new RegExp(`^${SPANS}$`);
+
+/** How a text says a number, in words or digits: as money, as far as its words tell, and what it counts. */
+function numberSaid(figure: string, text: string, currencies: ReadonlySet<string>): { sum: boolean; of: string[] } {
+  const amount = parseAmount(figure);
+  const digits = amount === null ? [] : [amount.toLocaleString('en'), `${amount}`];
+  const forms = [figure.replace(/[\s-]+/g, '[\\s-]+'), ...digits].join('|');
+  const number = `(?<![\\p{L}\\d,.-])(?:${forms})(?![\\p{L}\\d-]|[,.]\\d)`;
+  const of = [...text.matchAll(new RegExp(`${number}\\s+(\\p{L}{3,})`, 'giu'))].map((m) => m[1]!.toLowerCase());
+  const paidUpTo = `\\b(?:${PAYS})(?:\\s+[\\p{L}'’]+){0,3}(?<!\\s(?:${NO_SUM_AFTER}))`;
+  const paid = new RegExp(`${paidUpTo}\\s+${number}(?!\\s+${SPANS}\\b)`, 'iu');
+  const known = amount !== null && moneyMentions(text, currencies).some((m) => m.amount === amount);
+  return { sum: known || of.some((w) => COIN.test(w)) || paid.test(text), of: of.filter((w) => !SPAN.test(w)) };
+}
+
 /**
- * KI-997: does this figure only say when, or is it a bare number in words, and never a sum of money? Such a figure is
- * shared with a claim by chance ("Paris, 1925" and a doubtful newspaper article of 1925): it says nothing the claim
- * says. A sum, a count in digits or a figure with a scale word is what a claim is about.
+ * KI-997: is a bare number in words the doubtful claim's sum? The currencies the rules know are not all there are, and
+ * narration leaves the coin out ("he paid seventy"), so two signs of three decide: the text says it as money, the
+ * claim does, both count the same thing ("fifty kronor").
+ */
+function sumOfClaim(figure: string, text: string, claimKeys: readonly string[], scope: ScriptScope): boolean {
+  const currencies = currenciesOf(scope.evidence);
+  const here = numberSaid(figure, text, currencies);
+  return claimKeys.some((k) => {
+    const there = numberSaid(figure, scope.evidence.textFor([k]), currencies);
+    return [here.sum, there.sum, here.of.some((w) => there.of.includes(w))].filter(Boolean).length >= 2;
+  });
+}
+
+/**
+ * KI-997: does this figure only say when, or is it a bare number in words that is no sum of money (`sums`: those the
+ * text gives in a currency the rules know; sumOfClaim finds the others)? Such a figure is shared with a claim by chance
+ * ("Paris, 1925" and a doubtful newspaper article of 1925): it says nothing the claim says. A sum, a count in digits or
+ * a figure with a scale word is what a claim is about.
  */
 function saysWhenOrCount(figure: string, text: string, sums: ReadonlySet<string>): boolean {
   if (sums.has(figure)) return false;
@@ -80,7 +118,10 @@ export function blockFigures(text: string, claimKeys: readonly string[], scope: 
   const money = links.length ? moneyMentions(told, currenciesOf(scope.evidence)) : [];
   const sums = new Set(money.flatMap((m) => [m.amountText.toLowerCase(), String(m.amount)]));
   const firm = (keys: readonly string[]) => keys.some((k) => scope.evidence.claim(k)?.verdict === 'ESTABLISHED');
-  const chance = (l: (typeof links)[number]) => !firm(l.claimKeys) && saysWhenOrCount(l.figure, told, sums);
+  const chance = (l: (typeof links)[number]) =>
+    !firm(l.claimKeys) &&
+    saysWhenOrCount(l.figure, told, sums) &&
+    !(bareNumberWords(l.figure) && sumOfClaim(l.figure, told, l.claimKeys, scope));
   return {
     unsupported: unsupported.filter((f) => !bareNumberWords(f)),
     links: links.filter((l) => !chance(l)),

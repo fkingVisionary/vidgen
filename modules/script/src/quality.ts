@@ -1,6 +1,6 @@
 import { SCRIPT_SCORES, SCRIPT_TIMING, fmtClock, fmtVariance, type CheckFinding, type CoherenceIssue, type QualityCheck, type QualityJudgment, type QualityMeasurement, type QualityReport, type ScriptContent, type ScriptTiming } from '@docengine/core';
 import { rhythmProfile, summarise as fingerprint } from '@docengine/writing';
-import { factIssuesOf, spokenText } from './carry.ts';
+import { factIssuesOf, spokenText, wordsMark } from './carry.ts';
 import { allBlocks, type DraftBlock, type ScriptDraft } from './draft.ts';
 import { narrationBlocks } from './editorial.ts';
 import { NARRATION_CHECKLIST, REFINEMENT_CHECKLIST } from './prompts.ts';
@@ -68,18 +68,20 @@ const refsOf = (fs: readonly ScriptFinding[], kinds: readonly ScriptFindingKind[
 const listed = (refs: readonly string[]) => (refs.length ? `${refs.slice(0, 12).join(', ')}${refs.length > 12 ? ` (+${refs.length - 12})` : ''}` : null);
 
 /**
- * KI-997: the blocks whose spoken words somebody changed by hand after the version's fact check (a fact check makes a
- * new version, with nothing edited in it). A change of the delivery or the picture notes leaves the words as checked.
+ * KI-997: the blocks whose spoken words are not those the fact checker read. A change of the delivery or the picture
+ * notes leaves them as checked, and so does an edit that a later fact check read; words put back that were changed
+ * before the check are new to it. A version made before the marks were kept has the generated words to go by: there a
+ * hand-edited block that says something else counts.
  */
-const rewordedByHand = (draft: ScriptDraft | undefined): DraftBlock[] =>
-  draft
-    ? allBlocks(draft).filter((b) => b.editedAt !== null && spokenText(b.text) !== spokenText(b.generatedText))
-    : [];
+const reworded = (b: DraftBlock): boolean =>
+  b.factChecked !== undefined
+    ? wordsMark(b.text) !== b.factChecked
+    : b.editedAt !== null && spokenText(b.text) !== spokenText(b.generatedText);
 
 /** What the 'fact_checked' line says of a version that was fact-checked: which words nobody but the rules has read. */
-function factChecked(reworded: readonly DraftBlock[]): string {
-  if (!reworded.length) return 'Reviewed';
-  const blocks = `${reworded.length > 1 ? 'blocks' : 'block'} ${listed(reworded.map((b) => b.key))}`;
+function factChecked(unread: readonly DraftBlock[]): string {
+  if (!unread.length) return 'Reviewed';
+  const blocks = `${unread.length > 1 ? 'blocks' : 'block'} ${listed(unread.map((b) => b.key))}`;
   return `The words of ${blocks} were changed after the fact check: only the automatic checks have read the new ones`;
 }
 
@@ -136,15 +138,15 @@ export function computeScriptReport(args: {
       .join('; ');
     settled.metric = (settled.metric ?? 0) + unplaced.length;
   }
-  const reworded = rewordedByHand(args.draft);
+  const unread = args.draft ? allBlocks(args.draft).filter(reworded) : [];
   // The fact checker must have reviewed the version (fail closed): a checker that could not answer (a truncated
   // answer, a refusal, an overflowing context) leaves the facts unchecked, so approval waits for a fact check.
   checks.splice(checks.findIndex((c) => c.id === 'fact_check') + 1, 0, {
     id: 'fact_checked',
     label: 'The fact checker reviewed this version',
-    status: !content.factCheck ? 'FAIL' : reworded.length ? 'WARN' : 'PASS',
+    status: !content.factCheck ? 'FAIL' : unread.length ? 'WARN' : 'PASS',
     detail: content.factCheck
-      ? factChecked(reworded)
+      ? factChecked(unread)
       : `Not fact-checked${args.reviewers?.factCheck ? ` (${args.reviewers.factCheck})` : ''}: approval waits until a fact check of this version answers (run a fact check, or make a new version)`,
     metric: content.factCheck ? 1 : 0,
     threshold: 1,

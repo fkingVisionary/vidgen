@@ -9,6 +9,7 @@ import {
   type DraftBlock,
   type ScriptDraft,
 } from './draft.ts';
+import { wordsMark } from './carry.ts';
 import { claimLinksLost } from './evidence.ts';
 import { checkScript, isBlocking, type ScriptFinding, type ScriptFindingKind } from './rules.ts';
 import type { ScriptPatch, WriterBlock } from './schemas.ts';
@@ -21,9 +22,9 @@ import type { ScriptScope } from './scope.ts';
  * adds no blocking finding — no weaker evidence, class, claim link, fiction
  * or real-person boundary, quotation, uncertainty wording, architecture,
  * sequence or central question. A fault its block already had, in better
- * words, is not a new one; one that a correction of the fact checker turns
- * up in a block it did not touch is noted on its record, and the version's
- * own gate still finds it (KI-997).
+ * words, is not a new one; one that the fact checker's correction of a
+ * serious issue turns up in a block it did not touch is noted on its record,
+ * and the version's own gate still finds it (KI-997).
  * A change that cannot apply (its block is
  * gone, outside the sections the run may change, or it changes nothing) is
  * skipped. One bad change never costs the good ones. The record of every
@@ -280,8 +281,16 @@ export function rejection(fs: readonly ScriptFinding[]): string {
   return `Violates ${invariants.join('; ')} — ${first.detail} [${first.kind}]${more}`;
 }
 
+/** A reviewer's changes, with the issues it found (the fact checker's say what each correction is worth). */
+export type ReviewerPatch = ScriptPatch & { issues?: readonly Pick<ScriptIssue, 'ref' | 'severity'>[] };
+
 /** Judge every change of a reviewer's patch on its own, keep the safe ones, and record what became of each. */
-export function reviewPatch(draft: ScriptDraft, patch: ScriptPatch, reviewer: ScriptReviewer, ctx: ReviewContext): ReviewOutcome {
+export function reviewPatch(
+  draft: ScriptDraft,
+  patch: ReviewerPatch,
+  reviewer: ScriptReviewer,
+  ctx: ReviewContext,
+): ReviewOutcome {
   const initial = withIds(draft);
   const shown = new Map(allBlocks(initial).map((b) => [b.key, uidOf(b)]));
   const changes: ScriptReviewChange[] = [];
@@ -292,6 +301,12 @@ export function reviewPatch(draft: ScriptDraft, patch: ScriptPatch, reviewer: Sc
   const start = current;
   // Faults that turned up in blocks the kept changes did not touch: noted, and no reason to throw those changes out.
   const elsewhere = new Set<string>();
+  // The blocks the fact checker found something serious in: what it corrects there is worth a fault elsewhere.
+  const serious = new Set(
+    reviewer === 'FACT_CHECKER'
+      ? (patch.issues ?? []).filter((i) => i.ref && i.severity !== 'MINOR').map((i) => cleanRef(i.ref!))
+      : [],
+  );
 
   for (const c of proposals(patch, reviewer)) {
     const local: string[] = [];
@@ -316,9 +331,10 @@ export function reviewPatch(draft: ScriptDraft, patch: ScriptPatch, reviewer: Sc
     const after = judge(tried.draft, ctx);
     const added = [...after.blocking].filter(([k]) => !current.blocking.has(k));
     // KI-997: some rules read the whole script (which words are its topic), so taking a word out of one block can turn
-    // up a fault in another. It was the fact checker's true correction, refused for a block it never touched. A line
-    // that only reads better is not worth a new fault anywhere, so for the other reviewers it still counts.
-    const remarks = reviewer === 'FACT_CHECKER' ? added.filter(([, x]) => x.uid !== null && x.uid !== tried.uid) : [];
+    // up a fault in another. It was the fact checker's true correction, refused for a block it never touched. The fault
+    // still stops the version, so only a serious issue is worth it: a minor point, or a line that only reads better, is
+    // refused as before.
+    const remarks = serious.has(c.ref) ? added.filter(([, x]) => x.uid !== null && x.uid !== tried.uid) : [];
     // New blocking findings, claim links this change itself dropped, and the reviewer's own invariants.
     const introduced = [
       ...unique(added.filter((x) => !remarks.includes(x)).map(([, x]) => x.finding)),
@@ -369,8 +385,18 @@ export function reviewPatch(draft: ScriptDraft, patch: ScriptPatch, reviewer: Sc
     c.savedRef = uid ? (keyOf.get(uid) ?? null) : null;
   }
   const keyMap = new Map([...shown].map(([ref, uid]) => [ref, keyOf.get(uid) ?? null]));
-  return { draft: work, changes, keyMap, notes };
+  return { draft: reviewer === 'FACT_CHECKER' ? markRead(work, ctx.allowed) : work, changes, keyMap, notes };
 }
+
+/** KI-997: the draft, its words marked as read in the sections a fact check read (quality.ts tells the others). */
+const markRead = (draft: ScriptDraft, read: ReadonlySet<number>): ScriptDraft => ({
+  ...draft,
+  sections: draft.sections.map((s) =>
+    read.has(s.sequence)
+      ? { ...s, blocks: s.blocks.map((b) => ({ ...b, factChecked: wordsMark(b.text) })) }
+      : s,
+  ),
+});
 
 /** Where a reviewer's issue stands after its changes were judged. */
 export function issueResolution(named: string | null, outcome: ReviewOutcome): Pick<ScriptIssue, 'ref' | 'resolution'> {

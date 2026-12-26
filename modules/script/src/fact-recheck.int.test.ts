@@ -145,6 +145,55 @@ describe('the script gate at approval: the rules as they are now, not the report
   });
 });
 
+describe('which words were changed after the fact check (KI-997)', () => {
+  const state = async (projectId: string, v: number) => {
+    const row = await db.script.findUniqueOrThrow({ where: { projectId_version: { projectId, version: v } } });
+    const check = QualityReport.parse(row.qualityReport).checks.find((c) => c.id === 'fact_checked')!;
+    return [check.status, check.detail];
+  };
+  const CHANGED =
+    'The words of block 5.2 were changed after the fact check: only the automatic checks have read the new ones';
+  const words = 'The record shows what happened next (edited, test).';
+
+  it('is told by the words the last fact check read, through later versions and edits', async () => {
+    const s = setup();
+    const projectId = await scripted(s);
+    expect(await state(projectId, 1)).toEqual(['PASS', 'Reviewed']);
+    const generated = (await blockAt(projectId, 1, '5.2')).text;
+    await s.editing.editBlock((await blockAt(projectId, 1, '5.2')).id, { text: words }, 'editor');
+    expect(await state(projectId, 1)).toEqual(['WARN', CHANGED]);
+
+    // The edited words are fact-checked: a change of the delivery leaves them as read.
+    await s.projects.factCheckScript(projectId, { baseVersion: 1 }, 'editor');
+    await s.runner.drain();
+    expect(await state(projectId, 2)).toEqual(['PASS', 'Reviewed']);
+    const checked = await blockAt(projectId, 2, '5.2');
+    await s.editing.editBlock(checked.id, { delivery: { pace: 'SLOW' } }, 'editor');
+    expect(await state(projectId, 2)).toEqual(['PASS', 'Reviewed']);
+    // Put back, the generated words are not the ones that check read; a copy of the version still knows it.
+    await s.editing.editBlock(checked.id, { text: generated }, 'editor');
+    expect(await state(projectId, 2)).toEqual(['WARN', CHANGED]);
+    expect((await s.editing.restore(projectId, { version: 1 }, 'editor')).version).toBe(3);
+    expect((await s.editing.restore(projectId, { version: 2 }, 'editor')).version).toBe(4);
+    expect(await state(projectId, 4)).toEqual(['WARN', CHANGED]);
+  });
+
+  it('is not told of an edited block that a rewrite of another section had checked with the rest', async () => {
+    const s = setup();
+    const projectId = await scripted(s);
+    await s.editing.editBlock((await blockAt(projectId, 1, '5.2')).id, { text: words }, 'editor');
+    // A version whose fact checker never answered: the next one has every section checked.
+    const v1 = await version(projectId, 1);
+    const content = { ...(v1.row.content as object), factCheck: null };
+    await db.script.update({ where: { id: v1.row.id }, data: { content } });
+    await s.projects.reviseScript(projectId, { baseVersion: 1, sections: [2], brief: 'Tighter (test).' }, 'editor');
+    await s.runner.drain();
+    const copied = await blockAt(projectId, 2, '5.2');
+    expect([copied.text, copied.editedAt === null]).toEqual([words, false]);
+    expect(await state(projectId, 2)).toEqual(['PASS', 'Reviewed']);
+  });
+});
+
 describe('a fact check of a version as it stands keeps the editor’s review of it', () => {
   it('a rejected section stays rejected (and blocks approval), notes stay; an approval is not carried', async () => {
     const s = setup();

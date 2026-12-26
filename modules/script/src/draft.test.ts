@@ -105,6 +105,10 @@ describe('small slips of a writer that has the facts right (KI-997)', () => {
     ['FRAMING', ['2.2'], ['C007'], 'DOCUMENTED'],
     ['FRAMING', ['3.1'], ['C010'], 'UNCERTAIN'],
     ['FRAMING', ['2.2', '3.1'], ['C007', 'C010'], 'UNCERTAIN'],
+    // With established claims only, no verdict would ask for words of doubt: the class stays, and stops the block.
+    ['DOCUMENTED', ['3.1'], ['C007'], 'DOCUMENTED'],
+    ['FRAMING', ['3.1'], ['C007'], 'FRAMING'],
+    ['FRAMING', ['2.2', '3.1'], ['C007'], 'FRAMING'],
     // Anything else is as it was: the rules judge it.
     ['DOCUMENTED', ['2.2', '3.1'], ['C007', 'C010'], 'DOCUMENTED'],
     ['DOCUMENTED', ['1.1'], ['C002'], 'DOCUMENTED'],

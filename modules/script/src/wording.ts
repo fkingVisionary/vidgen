@@ -1,4 +1,4 @@
-import { HEDGE_PATTERN } from '@docengine/core';
+import { HEDGE_PATTERN, PRESENT_HEDGE_PATTERN, type ClaimVerdict } from '@docengine/core';
 import { wordTokens } from '@docengine/story/shared';
 
 /**
@@ -18,9 +18,11 @@ export const eitherApostrophe = (p: RegExp, more: readonly string[] = []): RegEx
 
 /*
  * KI-997: the ways of saying a doubt that the writer is told to use ("nobody knows", "legend has it", "the records
- * don't say so") and the rules refused. The phrase itself carries the condition, so that a doubt about something else
- * is not taken for a doubt about the claim: "nobody knows", "nobody knows for sure" and "nobody knows whether it
- * happened" are one; "nobody knows who signed the cheque" and "nobody knew what it was worth" are not.
+ * don't say so") and the rules refused. Where the phrase itself shows that it doubts something else, it is none:
+ * "nobody knows", "nobody knows for sure" and "nobody knows whether it happened" are one; "nobody knows who signed the
+ * cheque" and "nobody knew what it was worth" are not. That is not enough by itself: "nobody can prove that Vinter did
+ * it" and "legend has it that the museum is haunted" have every word of a doubt about the claim. So the script's rule
+ * also asks what the sentence with such a phrase speaks of (evidence.ts, doubtTold).
  */
 const NOBODY = '(?:nobody|no one)';
 const NOT_WHO = '(?! (?:who|what|why|how|where|when|which)\\b)';
@@ -31,9 +33,12 @@ const NOBODY_KNOWS =
 const NEVER_KNOW = `we(?:'ll| will| may) never know${AND_NO_MORE}`;
 const NOBODY_PROVES =
   `(?:${NOBODY} (?:can|could|has ever been able to) prove|${NOBODY} (?:has )?ever proved)\\b${NOT_WHO}`;
-const RECORDS_SILENT = "records (?:don't|do not|didn't|did not) say";
+/** "The records don't say", also "who did it, or if anyone did"; not "where he slept". */
+const RECORDS_SILENT = `records (?:don't|do not|didn't|did not) say(?:${NOT_WHO}|(?=[^.!?]* (?:if|whether) ))`;
+/** "Only one witness" names a person as often as it says a doubt: it does with "for it", or at the sentence's end. */
 const NO_PROOF =
-  "there(?:'s| is) (?:no proof|only one (?:source|account|witness))|" +
+  "there(?:'s| is) (?:no proof(?! against\\b)|only one (?:source|account)|" +
+  'only one witness(?= (?:for|to|of) (?:it|this|that)\\b|\\s*(?:[.!?…]|$)))|' +
   'no other (?:source|record|account|witness) (?:confirms|backs)';
 /** "Or so he said", "we only have one man's word for it". */
 const HIS_WORD =
@@ -44,34 +49,42 @@ const LEGEND_HAS_IT = 'legend has it|the story goes';
 const SHAKY = '(?:numbers|figures|evidence) (?:are|is) shaky';
 
 /** Words that say a claim is disputed (including the natural ways a narrator says so: "the accounts don't agree"). */
-export const DISPUTED_PATTERN = eitherApostrophe(
-  /\b(disput\w*|debat\w*|contest\w*|disagree\w*|controvers\w*|not everyone agrees|(?:nobody|no one|no two \w+) agrees?|unclear|uncertain|some (?:historians|scholars|accounts|sources|writers) (?:say|argue|claim|believe|think|doubt|suggest)|others? (?:argue|say|claim|doubt|suggest)|historians (?:argue|differ|debate|question|doubt|disagree)|(?:accounts|sources|versions|records|witnesses|details|numbers|stories|historians) (?:differ|conflict|clash|contradict each other)|(?:don't|do not|doesn't|does not|didn't|did not|never) (?:quite )?agree|(?:it's|it is|that's|that is) not clear|hard to say|depends on (?:who|whom) you (?:ask|believe|read)|still argued over|we (?:can't|cannot|don't|do not) know|no one (?:knows|can say))\b/i,
-  [
-    NOBODY_KNOWS,
-    NEVER_KNOW,
-    SHAKY,
-    "the numbers don't match",
-    `${NOBODY} can agree`,
-    'depending on who you (?:ask|believe)',
-  ],
-);
+const DISPUTED =
+  /\b(disput\w*|debat\w*|contest\w*|disagree\w*|controvers\w*|not everyone agrees|(?:nobody|no one|no two \w+) agrees?|unclear|uncertain|some (?:historians|scholars|accounts|sources|writers) (?:say|argue|claim|believe|think|doubt|suggest)|others? (?:argue|say|claim|doubt|suggest)|historians (?:argue|differ|debate|question|doubt|disagree)|(?:accounts|sources|versions|records|witnesses|details|numbers|stories|historians) (?:differ|conflict|clash|contradict each other)|(?:don't|do not|doesn't|does not|didn't|did not|never) (?:quite )?agree|(?:it's|it is|that's|that is) not clear|hard to say|depends on (?:who|whom) you (?:ask|believe|read)|still argued over|we (?:can't|cannot|don't|do not) know|no one (?:knows|can say))\b/i;
+export const DISPUTED_PATTERN = eitherApostrophe(DISPUTED, [
+  NOBODY_KNOWS,
+  NEVER_KNOW,
+  SHAKY,
+  "the numbers don't match",
+  `${NOBODY} can agree`,
+  'depending on who you (?:ask|believe)',
+]);
 /** Words that say a claim cannot be confirmed (including "there's no way to check", "a single source", "we need to be careful"). */
-export const UNVERIFIED_PATTERN = eitherApostrophe(
-  /\b(unconfirmed|unverified|unproven|cannot be (?:confirmed|verified|checked)|can't be (?:confirmed|verified|checked)|could not be (?:confirmed|verified|checked)|no (?:surviving )?(?:record|source|document|witness) (?:confirms|proves|shows|backs)|nothing (?:else )?(?:confirms|proves|backs (?:it|this|that) up)|(?:there's|there is|we have) no way (?:to (?:check|confirm|know|verify)|of (?:knowing|checking))|(?:we|no one|nobody) (?:can't|cannot|could not|couldn't|can) (?:confirm|check|verify) (?:it|this|that)|(?:can't|cannot) be sure|(?:a|one|the) (?:single|only|lone) (?:source|account|record|witness)|(?:we|you) (?:should|need to|have to) be careful|reportedly|allegedly|(?:is|was|are|were) said to|supposedly|if (?:the|this|that) (?:story|account|report) is true|we (?:can't|cannot|don't|do not) know|we have no way of knowing)\b/i,
-  [
-    ...[NOBODY_KNOWS, NEVER_KNOW, NOBODY_PROVES, RECORDS_SILENT, NO_PROOF, HIS_WORD, LATER_TALES, LEGEND_HAS_IT, SHAKY],
-    ...['the accounts differ', '(?:is|was|are|were) supposed to have'],
-  ],
-);
+const UNVERIFIED =
+  /\b(unconfirmed|unverified|unproven|cannot be (?:confirmed|verified|checked)|can't be (?:confirmed|verified|checked)|could not be (?:confirmed|verified|checked)|no (?:surviving )?(?:record|source|document|witness) (?:confirms|proves|shows|backs)|nothing (?:else )?(?:confirms|proves|backs (?:it|this|that) up)|(?:there's|there is|we have) no way (?:to (?:check|confirm|know|verify)|of (?:knowing|checking))|(?:we|no one|nobody) (?:can't|cannot|could not|couldn't|can) (?:confirm|check|verify) (?:it|this|that)|(?:can't|cannot) be sure|(?:a|one|the) (?:single|only|lone) (?:source|account|record|witness)|(?:we|you) (?:should|need to|have to) be careful|reportedly|allegedly|(?:is|was|are|were) said to|supposedly|if (?:the|this|that) (?:story|account|report) is true|we (?:can't|cannot|don't|do not) know|we have no way of knowing)\b/i;
+export const UNVERIFIED_PATTERN = eitherApostrophe(UNVERIFIED, [
+  ...[NOBODY_KNOWS, NEVER_KNOW, NOBODY_PROVES, RECORDS_SILENT, NO_PROOF, HIS_WORD, LATER_TALES, LEGEND_HAS_IT, SHAKY],
+  ...['the accounts differ', '(?:is|was|are|were) supposed to have(?! (?:a|an|the|his|her|their|no|some)\\b)'],
+]);
 /** Words that frame a claim as the popular story or legend (including "the famous version", "you may have heard", "as it's usually told"). */
-export const MYTH_PATTERN = eitherApostrophe(
-  /\b(myths?|legends?|legendary|the story goes|(?:so|as) the story goes|it is (?:often|commonly|widely|still|usually) (?:said|claimed|told|repeated|believed)|(?:often|commonly|widely|endlessly|usually|always|generally) (?:told|repeated|claimed|said)|(?:popular|famous|familiar|usual|classic|standard|traditional|well-known) (?:account|story|version|telling|memory|belief|image|picture|tale)|the version (?:everyone|most people|people|you) (?:knows?|remembers?|tells?|heard)|you (?:may|might) (?:have heard|know|remember)|you've (?:probably )?heard|people (?:still )?(?:say|tell|repeat|believe)|folklore|tall tales?|supposedly|according to (?:the )?(?:legend|popular|story)|the tale|retold|the familiar story)\b/i,
-  [
-    ...[LATER_TALES, NOBODY_PROVES, `${RECORDS_SILENT} so`, 'people (?:love|like) to (?:say|tell|repeat)'],
-    '(?:it|that|that part|none of (?:it|that)) never happened(?! (?:again|before)\\b)',
-    "(?:it|that|that part|none of (?:it|that)) (?:isn't|is not|wasn't|was not) true",
-  ],
-);
+const MYTH =
+  /\b(myths?|legends?|legendary|the story goes|(?:so|as) the story goes|it is (?:often|commonly|widely|still|usually) (?:said|claimed|told|repeated|believed)|(?:often|commonly|widely|endlessly|usually|always|generally) (?:told|repeated|claimed|said)|(?:popular|famous|familiar|usual|classic|standard|traditional|well-known) (?:account|story|version|telling|memory|belief|image|picture|tale)|the version (?:everyone|most people|people|you) (?:knows?|remembers?|tells?|heard)|you (?:may|might) (?:have heard|know|remember)|you've (?:probably )?heard|people (?:still )?(?:say|tell|repeat|believe)|folklore|tall tales?|supposedly|according to (?:the )?(?:legend|popular|story)|the tale|retold|the familiar story)\b/i;
+export const MYTH_PATTERN = eitherApostrophe(MYTH, [
+  ...[LATER_TALES, NOBODY_PROVES, `${RECORDS_SILENT} so`, 'people (?:love|like) to (?:say|tell|repeat)'],
+  '(?:it|that|that part|none of (?:it|that)) never happened(?! (?:again|before)\\b)',
+  "(?:it|that|that part|none of (?:it|that)) (?:isn't|is not|wasn't|was not) true",
+]);
+
+/**
+ * The words of doubt each verdict needs: `anywhere` counts wherever it stands in the block, as it always did; what
+ * `all` finds beyond it was added by KI-997, and counts only where it speaks of the claim (evidence.ts, doubtTold).
+ */
+export const DOUBTS: Partial<Record<ClaimVerdict, { anywhere: RegExp; all: RegExp }>> = {
+  PROBABLE: { anywhere: PRESENT_HEDGE_PATTERN, all: HEDGE_PATTERN },
+  DISPUTED: { anywhere: eitherApostrophe(DISPUTED), all: DISPUTED_PATTERN },
+  UNVERIFIED: { anywhere: eitherApostrophe(UNVERIFIED), all: UNVERIFIED_PATTERN },
+  MYTH: { anywhere: eitherApostrophe(MYTH), all: MYTH_PATTERN },
+};
 
 /**
  * Words that present something as probably true. They belong to PROBABLE

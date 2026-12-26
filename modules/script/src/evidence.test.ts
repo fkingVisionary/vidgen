@@ -1,6 +1,7 @@
-import type { RuntimeTarget } from '@docengine/core';
+import type { ClaimVerdict, RuntimeTarget } from '@docengine/core';
+import type { EvidenceBase } from '@docengine/story/shared';
 import { describe, expect, it } from 'vitest';
-import { claimLinksLost, evidenceInvariants } from './evidence.ts';
+import { claimLinksLost, doubtTold, evidenceInvariants } from './evidence.ts';
 import { checkScript, SCRIPT_BLOCKING, type ScriptFinding } from './rules.ts';
 import { castTokens, namedIn } from './scope.ts';
 import { syntheticDraft, syntheticScope } from './testing.ts';
@@ -32,6 +33,40 @@ const history = syntheticScope({
     { title: 'The legend', beats: [{ id: '2.1', basis: 'UNCERTAIN', function: 'CONFLICT', claimKeys: ['H2'] }, { id: '2.2', basis: 'RECONSTRUCTION', function: 'ESCALATION', claimKeys: ['H1'] }] },
     { title: 'The flood', beats: [{ id: '3.1', basis: 'UNCERTAIN', function: 'REVEAL', claimKeys: ['H3'] }, { id: '3.2', basis: 'DOCUMENTED', function: 'CONSEQUENCE', claimKeys: ['H4', 'H5'], castIds: ['R1'] }] },
   ],
+});
+
+describe('a doubt is told of the claim it is about (KI-997)', () => {
+  const statements: Record<string, [ClaimVerdict, string]> = {
+    G1: ['ESTABLISHED', 'The night guard Tomas Brekke found the empty frames.'],
+    G2: ['UNVERIFIED', 'The night guard Tomas Brekke was drunk on duty.'],
+    G3: ['PROBABLE', 'Observers reported that each flock seemed to have a leader, a tall bird that kept watch.'],
+    G4: ['MYTH', 'The thieves left a rose in each empty frame.'],
+  };
+  const evidence = {
+    claim: (key: string) => {
+      const c = statements[key];
+      return c ? ({ verdict: c[0], statement: c[1] } as ReturnType<EvidenceBase['claim']>) : undefined;
+    },
+  };
+
+  it.each([
+    // It shares a word with the claim; one that another cited claim has too does not tell which is doubted.
+    ['Nobody can prove that Brekke was drunk.', 'G2', true],
+    ['Nobody can prove that Brekke lied. Brekke was drunk on duty.', 'G2', false],
+    // It says nothing but the doubt, after the claim, or first of all.
+    ['Brekke was drunk on duty. Nobody can prove it.', 'G2', true],
+    ['Nobody can prove it. Brekke was drunk on duty.', 'G2', true],
+    ['Brekke found the frames. Nobody can prove it. Brekke was drunk on duty.', 'G2', false],
+    // The claim's own words of doubt; no sentence that tells the claim in its words; a doubt that always counted.
+    ['The birds seemed to have officers. Each flock had a leader that kept watch.', 'G3', true],
+    ['Every gang has its flower. Nobody can prove a thing about theirs.', 'G4', true],
+    ['The museum was said to be haunted. Legend says so. The thieves left a rose in each frame.', 'G4', true],
+    // Nothing to doubt.
+    ['Brekke found the empty frames.', 'G1', true],
+    ['Brekke was drunk on duty.', 'G9', true],
+  ])('%s (%s): %s', (text, key, told) => {
+    expect(doubtTold(text, key, ['G1', key], evidence)).toBe(told);
+  });
 });
 
 describe('truth status never upgraded (history)', () => {

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { ScriptContent, ScriptIssue } from '@docengine/core';
 import { allBlocks, type ScriptDraft } from './draft.ts';
 
@@ -14,6 +15,9 @@ import { allBlocks, type ScriptDraft } from './draft.ts';
 
 /** Narration as it is spoken: whitespace does not change what a block says. */
 export const spokenText = (text: string) => text.replace(/\s+/g, ' ').trim();
+
+/** A short mark of the words as spoken: the same words have the same mark (KI-997: which words were fact-checked). */
+export const wordsMark = (text: string) => createHash('sha256').update(spokenText(text)).digest('hex').slice(0, 16);
 
 /** An open critical issue on a block (or on a ref that names none): it blocks approval. */
 export const openCritical = (i: ScriptIssue) => i.severity === 'CRITICAL' && i.resolution.startsWith('open') && !!i.ref;

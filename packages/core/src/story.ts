@@ -418,7 +418,7 @@ const PAST_HEDGES = [
   '(?:experts|witnesses) (?:suggested|indicated|implied) that',
   '(?:seemed|appeared) to(?! (?:the|a|an|him|her|them|me|us|you|his|their)\\b)',
   'it seemed(?! to (?:him|her|them|me|us|you)\\b)',
-  'it appeared(?! (?:in|on|at|from|under|behind|before|again)\\b)',
+  'it appeared(?! (?:in|on|at|from|under|behind|before|again)\\b)(?!(?: \\w+){1,3} (?:later|ago|earlier)\\b)',
   'historians (?:thought|believed)',
   'maybe',
   'by (?:one|some|most|several) accounts?',
@@ -435,6 +435,9 @@ const PAST_HEDGES = [
 
 /** Wording that reflects a PROBABLE claim's status ("records suggest", "contemporary accounts indicated", …). */
 export const HEDGE_PATTERN = new RegExp(`\\b(?:${PRESENT_HEDGES.source}|${PAST_HEDGES.join('|')})\\b`, 'i');
+
+/** The part of it that stood before KI-997: a script's rules ask more of the phrases added then (evidence.ts there). */
+export const PRESENT_HEDGE_PATTERN = new RegExp(`\\b(?:${PRESENT_HEDGES.source})\\b`, 'i');
 
 // ---------------------------------------------------------------------------
 // Story Engine 2.0: reconstruction budget, fiction limits, duration

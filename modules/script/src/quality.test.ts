@@ -1,5 +1,6 @@
 import { scriptTiming, type ScriptContent } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
+import { wordsMark } from './carry.ts';
 import { allBlocks } from './draft.ts';
 import { NARRATION_CHECKLIST, REFINEMENT_CHECKLIST } from './prompts.ts';
 import { computeScriptReport } from './quality.ts';
@@ -133,6 +134,29 @@ describe('words changed by hand after the fact check (KI-997)', () => {
     const same = report((d) => reword(d, '2.1', allBlocks(d).find((b) => b.key === '2.1')!.text));
     expect(line(same)).toMatchObject({ status: 'PASS', detail: 'Reviewed' });
     expect(line(report(() => {}))).toMatchObject({ status: 'PASS', detail: 'Reviewed' });
+  });
+
+  it('are those of the last fact check, not the generated ones, once its marks are kept', () => {
+    const first = (d: ReturnType<typeof fixtureDraft>) => allBlocks(d).find((b) => b.key === '2.1')!;
+    const generated = first(fixtureDraft()).text;
+    /** Edited by hand, then fact-checked as it stood. */
+    const read = (d: ReturnType<typeof fixtureDraft>) => {
+      reword(d, '2.1');
+      for (const b of allBlocks(d)) b.factChecked = wordsMark(b.text);
+    };
+    // A later change of the delivery (which marks the block edited), or a rewrite of other sections that copies it.
+    const later = report((d) => {
+      read(d);
+      first(d).editedAt = '2026-01-03T10:00:00.000Z';
+    });
+    expect(line(later)).toMatchObject({ status: 'PASS', detail: 'Reviewed' });
+    // The words before the edit are the ones the fact check did not read.
+    const back = report((d) => {
+      read(d);
+      reword(d, '2.1', generated);
+    });
+    expect(line(back).status).toBe('WARN');
+    expect(line(back).detail).toMatch(/^The words of block 2\.1 were changed after the fact check/);
   });
 
   it('do not make a version that was never fact-checked look better', () => {

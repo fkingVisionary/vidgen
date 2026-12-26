@@ -17,8 +17,10 @@ export interface HedgeLines {
   lies: string[];
 }
 
-const STOVE = 'The portrait was burned in a stove.';
-const ALARM = 'The alarm was switched off from inside the building.';
+export const STOVE = 'The portrait was burned in a stove.';
+export const ALARM = 'The alarm was switched off from inside the building.';
+const ROSE = 'The thieves left a rose in each frame.';
+const REWARD = 'The museum paid 50,000 pounds.';
 
 export const HEDGE_LINES: HedgeLines[] = [
   {
@@ -41,6 +43,11 @@ export const HEDGE_LINES: HedgeLines[] = [
       `${STOVE} Or so he said.`,
       `${STOVE} There's no way to check.`,
       `${STOVE} We'll never know.`,
+      `${STOVE} That is what his mother told the police. Nobody can prove it.`,
+      `${STOVE} There is only one source, and he had been drinking.`,
+      `There is only one witness for this, and he had been drinking. ${STOVE}`,
+      `${STOVE} There is only one witness.`,
+      'Nobody can prove that the portrait was burned in a stove.',
     ],
     lies: [
       STOVE,
@@ -50,6 +57,16 @@ export const HEDGE_LINES: HedgeLines[] = [
       `It was said that the museum was haunted. ${STOVE}`,
       `We only have one word for that. ${STOVE}`,
       `${STOVE} Nobody could prove who lit the fire.`,
+      // Every word of a doubt, and it doubts something else.
+      `Nobody can prove that Vinter did it. ${STOVE}`,
+      `There is no proof against Vinter. ${STOVE}`,
+      `There is only one witness, the night guard. ${STOVE}`,
+      `Later writers added a love story. ${STOVE}`,
+      `The records don't say where he slept. ${STOVE}`,
+      `Two guards were supposed to have been on duty. ${STOVE}`,
+      `Legend has it that the museum was haunted. ${STOVE}`,
+      `He was at home asleep, or so he said. ${STOVE}`,
+      `Nobody knows if the guard was awake. ${STOVE}`,
     ],
   },
   {
@@ -61,11 +78,14 @@ export const HEDGE_LINES: HedgeLines[] = [
       'The museum paid 50,000 pounds, or 20,000. Nobody can agree.',
       "It was 50,000 pounds or 20,000, and the accounts don't agree.",
       'It was 50,000 pounds or 20,000, depending on who you ask.',
+      `Nobody can agree on the sum. ${REWARD}`,
     ],
     lies: [
-      'The museum paid 50,000 pounds.',
-      'Nobody knows who signed the cheque. The museum paid 50,000 pounds.',
-      'The museum paid 50,000 pounds. Nobody knows who signed the cheque.',
+      REWARD,
+      `Nobody knows who signed the cheque. ${REWARD}`,
+      `${REWARD} Nobody knows who signed the cheque.`,
+      `Nobody can agree on a name for the thief. ${REWARD}`,
+      `Nobody knows if the guard was awake. ${REWARD}`,
     ],
   },
   {
@@ -81,6 +101,8 @@ export const HEDGE_LINES: HedgeLines[] = [
       'Maybe the alarm was switched off from inside.',
       'The alarm was reported to have been switched off from inside.',
       'As far as anyone can tell, the alarm was switched off from inside.',
+      'A guard later recalled that the alarm was off.',
+      `${ALARM} At least, that is how it seemed.`,
     ],
     lies: [
       ALARM,
@@ -91,6 +113,11 @@ export const HEDGE_LINES: HedgeLines[] = [
       `The theft was reported to the police. ${ALARM}`,
       `It appeared in the paper. ${ALARM}`,
       `The guard had some say in it. ${ALARM}`,
+      `The guard later recalled a noise. ${ALARM}`,
+      `It appeared three years later. ${ALARM}`,
+      `Maybe he was tired. ${ALARM}`,
+      `The guard appeared to be asleep. ${ALARM}`,
+      `Newspapers reported a theft. ${ALARM}`,
     ],
   },
   {
@@ -98,15 +125,18 @@ export const HEDGE_LINES: HedgeLines[] = [
     statement: 'The thieves left a rose in each empty frame.',
     honest: [
       'Later tales said the thieves left a rose in each frame.',
-      "The thieves left a rose in each frame. The records don't say so.",
-      'The thieves left a rose in each frame. Nobody can prove it.',
-      'The thieves left a rose in each frame. That part never happened.',
+      `${ROSE} The records don't say so.`,
+      `${ROSE} Nobody can prove it.`,
+      `${ROSE} That part never happened.`,
       'People love to say that the thieves left a rose in each frame.',
+      `${ROSE} It is a good story. It isn't true.`,
     ],
     lies: [
-      'The thieves left a rose in each frame.',
+      ROSE,
       'Nobody knew the thieves. They left a rose in each frame.',
-      'The thieves left a rose in each frame. It never happened again.',
+      `${ROSE} It never happened again.`,
+      `Nobody can prove that Vinter did it. ${ROSE}`,
+      `The police said the guard helped. That wasn't true. ${ROSE}`,
     ],
   },
 ];
@@ -325,6 +355,12 @@ export const PLANTED_FAULTS: PlantedFault[] = [
     fault: 'a doubt told as fact, with a hedge about something else',
     at: '3.3',
     text: 'Nobody knew what the portrait was worth. Then it was burned in a stove.',
+    found: 'UNVERIFIED_AS_FACT',
+  },
+  {
+    fault: 'a doubt told as fact, after a doubt about who did it',
+    at: '3.3',
+    text: `Nobody can prove that Vinter did it. ${STOVE}`,
     found: 'UNVERIFIED_AS_FACT',
   },
   {

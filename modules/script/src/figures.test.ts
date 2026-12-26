@@ -215,6 +215,39 @@ describe('a figure only a claim that is not established has (KI-997)', () => {
     expect(read(text)).toEqual({ links, weak, unsupported: [] });
   });
 
+  it.each([
+    // Two of three: the text says it as money, the claim does, both count the same thing.
+    ['A bribe of fifty kronor changed hands.', 'Fifty kronor changed hands.', true],
+    ['The guard was paid 50 kronor.', 'They paid the guard fifty kronor.', true],
+    ['The guard was paid 50 pounds.', 'The guard got fifty quid.', true],
+    ['A dealer paid seventy francs.', 'He paid seventy.', true],
+    // One alone is chance.
+    ['A dealer paid seventy francs.', 'He was seventy.', false],
+    ['A dealer paid seventy francs.', 'Seventy dealers came.', false],
+    ['A dealer paid seventy francs.', 'He got home at seventy.', false],
+    ['Eleven men waited in the hall.', 'He paid eleven.', false],
+    ['The reward stood for seventy days.', 'He got seventy days.', false],
+  ])('beside a doubtful "%s", a bare number in words is its sum or a chance: %s', (statement, text, sum) => {
+    const doubtful = syntheticScope({
+      question: 'Who paid?',
+      claims: [
+        { key: 'C001', statement: 'Six dealers met.' },
+        { key: 'C002', statement, verdict: 'DISPUTED' },
+      ],
+      sequences: [
+        {
+          title: 'One',
+          beats: [
+            { id: 'B1', basis: 'DOCUMENTED', claimKeys: ['C001'] },
+            { id: 'B2', basis: 'UNCERTAIN', claimKeys: ['C002'] },
+          ],
+        },
+      ],
+    });
+    const f = blockFigures(text, ['C001'], doubtful);
+    expect([f.links.length, f.weak.length]).toEqual(sum ? [1, 0] : [0, 1]);
+  });
+
   it('names the figures a cited claim is there for', () => {
     const text = 'In 1889 it cost seventy thousand francs.';
     expect(figuresResting(text, ['C012', 'C014'], 'C012', scope)).toEqual(['seventy thousand']);

@@ -338,6 +338,11 @@ export const ScriptContent = z.object({
   /** The fact checker's issues (evidence). */
   factCheck: z.object({ verdict: z.string(), issues: z.array(ScriptIssue) }).nullable(),
   /**
+   * KI-997: a short mark of the words the fact checker read, by block key ("2.3"), so that the page can say which words
+   * were changed by hand after it. Kept outside `factCheck`: it is nothing the checker said. Absent on older versions.
+   */
+  factCheckedWords: z.record(z.string(), z.string()).optional(),
+  /**
    * Open critical fact issues of the version this one was made from that still stand in it (each with `carriedFrom`,
    * in this version's numbering): its words are unchanged, or they changed and this run did not fact-check them. A
    * later fact check does not settle one by not finding it again; only a change to the narration, then a fact check,

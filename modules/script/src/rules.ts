@@ -17,7 +17,7 @@ import { stockPhrases } from '@docengine/writing';
 import { openCritical, spokenText } from './carry.ts';
 import { editorialFindings } from './editorial.ts';
 import { blockFigures, figuresResting } from './figures.ts';
-import { evidenceInvariants } from './evidence.ts';
+import { doubtTold, evidenceInvariants } from './evidence.ts';
 import { craftFindings, humanIn, inEscalation, partOfRefrain, protectedBlocks, renderTrimPlan, trimPlan, type Refrain, type TrimPlan } from './craft.ts';
 import { allBlocks, fictionalMentions, sectionDurationSec, spokenDevices, type DraftBlock, type DraftSection, type ScriptDraft } from './draft.ts';
 import { DISPUTED_PATTERN, MYTH_PATTERN, UNVERIFIED_PATTERN, eitherApostrophe, stem } from './wording.ts';
@@ -278,20 +278,119 @@ const thoughtOf = (verb: string) => THOUGHTS.find((x) => x.includes(verb)) ?? [v
 /** Said after "was" these are the person's own state; "was suspected" is somebody else's thought about them. */
 const OWN_STATE = new Set(['suspicious', 'convinced', 'afraid', 'worried', 'hopeful']);
 const BE = new Set(['is', 'are', 'was', 'were', 'be', 'been', 'being']);
+const BECAME = new Set([...BE, 'became', 'grew']);
 /** As words are cut for these rules: "didn't" is "didn" and "t". */
 const DENIED = new Set('not never no nothing nobody none hardly without neither didn wasn weren'.split(' '));
 /** What follows a thought word that is said about the person: "suspected of the theft", "believed to have fled". */
 const ABOUT_THEM = new Set(['of', 'by', 'to']);
-/** How many words may stand between a person and their thought in the evidence ("Poisson then at last believed"). */
-const THOUGHT_REACH = 3;
+
+/** A sentence in words, its commas and other marks kept as "," or ";": they part who thinks from who is only named. */
+const clauseWords = (s: string): string[] =>
+  s.split(/([,;:()–—])(?!\d)/).flatMap((x, i) => (i % 2 ? [x === ',' ? ',' : ';'] : wordTokens(x)));
+const setOf = (list: string): ReadonlySet<string> => new Set(list.split(' '));
+/** What may stand between a person and their own thought: "Poisson then at last believed", "began to suspect". */
+const BEFORE_THOUGHT = setOf(
+  'is was were been had has did didn could couldn t became grew began came started to himself herself then at last ' +
+    'soon now later first once again also too always only still even already no not never longer hardly',
+);
+const NOT_ADVERBS = setOf('family ally assembly bully');
+const mayStandBefore = (w: string) => BEFORE_THOUGHT.has(w) || (w.endsWith('ly') && !NOT_ADVERBS.has(w));
+const OF_ONESELF = setOf('said wrote admitted confessed recalled testified');
+/** Thoughts as nouns, which take "'s": "Vinter's fear of prison". */
+const THOUGHT_NOUNS = setOf('fear fears belief suspicion suspicions hope hopes regret regrets worry worries despair');
+const DETERMINERS = setOf('a an the his her their its one that this');
+const PREPOSITIONS = setOf(
+  'of for from with without to by against about near beside behind between before after in on at as like over into ' +
+    'under until since during through',
+);
+const RELATIVE = setOf('who whom whose which');
+const CONJUNCTIONS = setOf('but so because when while although though if where yet');
+/** Verb forms the ending does not show. */
+const VERB_FORMS = setOf(
+  'told met saw sent paid gave took found knew thought said made let left caught held sought brought led got wrote ' +
+    'heard kept won shot hit beat struck bought sold hid fought spoke came went ' +
+    'began became grew is was were has had did',
+);
+const NOT_VERBS = setOf('evening morning building wedding spring king meeting hearing red bed hundred');
+const verbal = (w: string) =>
+  !NOT_VERBS.has(w) && (/(?:ed|ing)$/.test(w) || INTERACTION_VERBS.has(w) || VERB_FORMS.has(w));
+const governs = (w: string) => verbal(w) || PREPOSITIONS.has(w) || RELATIVE.has(w);
+
+/**
+ * Is a name the subject of what follows it, by the words before it? It is where they are nothing, a title ("the scrap
+ * dealer") or a phrase that opens the clause ("in the end"). It is not where one of them takes the name ("detectives
+ * who questioned Vinter suspected", "the wife of Vinter feared"), nor inside what others said or thought of the person.
+ */
+function isSubject(before: readonly string[]): boolean {
+  let from = before.length;
+  for (; from > 0; from--) {
+    const w = before[from - 1]!;
+    if (w === ',' || w === ';' || CONJUNCTIONS.has(w)) break;
+    // "Detectives believed that Vinter feared"; not "that night Vinter feared".
+    const last = before[from - 2];
+    if (w === 'that' && last !== undefined && !/[,;]/.test(last) && !PREPOSITIONS.has(last))
+      return /^(?:show|record)/.test(last);
+    if (w !== 'and' && w !== 'or') continue;
+    if (last === ',') break;
+    // "Lustig hinted at a bribe and Poisson believed": a new clause. "Who questioned Lund and Vinter": one more object.
+    const first = before.slice(before.slice(0, from - 1).lastIndexOf(';') + 1, from - 1);
+    if (first.some(verbal) && !first.some((x) => RELATIVE.has(x) || (verbal(x) && x.endsWith('ing')))) break;
+    return isTitle(first);
+  }
+  return isTitle(before.slice(from));
+}
+function isTitle(lead: readonly string[]): boolean {
+  const adverbs = Math.max(0, lead.findIndex((w) => !mayStandBefore(w) || governs(w)));
+  const said = lead.slice(PREPOSITIONS.has(lead[adverbs] ?? '') ? adverbs + 1 : adverbs);
+  // "The retired dealer Poisson" is a title too.
+  return said.every((w, i) => !governs(w) || (i === 1 && said.length > 2 && DETERMINERS.has(said[0]!)));
+}
+/** Is a name what ", who …" is said of? Not in "the wife of Vinter, who", nor in "Lund and Vinter, who". */
+const isMeant = (before: readonly string[]): boolean =>
+  !before.slice(before.findLastIndex(verbal) + 1).some((w) => ['of', 'with', 'near', 'and', 'or'].includes(w));
+
+/** The words between a person (`own`: what names them) and the thought at `at`, when the sentence makes it theirs. */
+function thoughtOfTheirs(said: readonly string[], at: number, own: ReadonlySet<string>): string[] | null {
+  let i = at - 1;
+  const skip = () => {
+    while (i >= 0 && mayStandBefore(said[i]!)) i--;
+  };
+  const possessive = said[i] === 's' && THOUGHT_NOUNS.has(said[at]!);
+  if (possessive) i--;
+  skip();
+  // "Vinter admitted that he feared prison"; never "Lund told Vinter he feared prison".
+  if (PERSON_PRONOUNS.has(said[i] ?? '')) {
+    i -= said[i - 1] === 'that' ? 2 : 1;
+    if (!OF_ONESELF.has(said[i] ?? '')) return null;
+    i--;
+    skip();
+  }
+  const who = said[i] === 'who';
+  if (who) i--;
+  if (who && said[i] === ',' && own.has(said[i - 1] ?? '')) i--;
+  else if (said[i] === ',') {
+    // "Poisson, a scrap dealer, believed him"; never "police, who questioned Vinter, believed him".
+    const open = said.lastIndexOf(',', i - 1);
+    if (open < 0 || !DETERMINERS.has(said[open + 1]!)) return null;
+    i = open - 1;
+  }
+  if (!own.has(said[i] ?? '')) return null;
+  let start = i;
+  while (start > 0 && (own.has(said[start - 1]!) || said[start - 1]!.length === 1) && !/[,;]/.test(said[start - 1]!))
+    start--;
+  const before = said.slice(0, start);
+  // "Police questioned Vinter, who feared prison": his, though he is not the subject of the first half.
+  return possessive || (who ? isMeant(before) : isSubject(before)) ? said.slice(i + 1, at) : null;
+}
 
 /**
  * KI-997: is this thought in the evidence, as this person's own? In stories of fraud and panic the turn is what
  * somebody believed, and the rule refused it even where an ESTABLISHED claim of the block says so. One sentence of an
- * ESTABLISHED claim the block cites, or of a verified quotation of it, must give it to the same person: their name
- * stands before the thought, nobody else's between, and it is not somebody's thought about them. Every other thought
- * stays an invention. What the thought was about is not compared ("believed him", "believed the tower was cursed"):
- * the fact checker reads that.
+ * ESTABLISHED claim the block cites, or of a verified quotation of it, must give it to the same person, as the subject
+ * of the thought: a claim that detectives suspected somebody after they questioned Vinter records nothing of Vinter's.
+ * The words are read by their forms, and where those leave it open the thought stays an invention, as every other one
+ * does. What the thought was about is not compared ("believed him", "believed the tower was cursed"): the fact checker
+ * reads that.
  */
 function thoughtRecorded(t: Thought, claimKeys: readonly string[], scope: ScriptScope): boolean {
   const people = realCast(scope).filter((c) => c.member.kind !== 'POV_PROXY');
@@ -303,29 +402,28 @@ function thoughtRecorded(t: Thought, claimKeys: readonly string[], scope: Script
       .flatMap((c) => c.tokens)
       .filter((x) => mine.length === 1 && !people.some((p) => p !== mine[0] && p.tokens.includes(x))),
   ]);
-  const others = new Set(people.flatMap((c) => c.tokens).filter((x) => !own.has(x)));
   const thought = thoughtOf(t.verb);
   const denied = t.next !== undefined && DENIED.has(t.next);
   return claimKeys
     .filter((k) => scope.evidence.claim(k)?.verdict === 'ESTABLISHED')
     .flatMap((k) => [scope.evidence.claim(k)!.statement, ...scope.evidence.verifiedQuotes(k)])
     .flatMap(sentences)
-    .some((s) => {
-      const words = wordTokens(s);
-      // "Felt" says nothing by itself: what was felt must be in the evidence too.
-      if (FEELING.has(t.verb) && (t.next === undefined || !words.includes(t.next))) return false;
-      return words.some((w, at) => {
+    .map(clauseWords)
+    .some((said) =>
+      said.some((w, at) => {
         if (!thought.includes(w)) return false;
-        const before = words.slice(Math.max(0, at - THOUGHT_REACH - 1), at);
-        const from = before.findLastIndex((x) => own.has(x));
-        if (from < 0) return false;
-        const between = before.slice(from + 1);
-        const next = words[at + 1] ?? '';
+        // "Felt" says nothing by itself: what was felt must be in the evidence too.
+        if (FEELING.has(t.verb) && (t.next === undefined || !said.slice(at + 1, at + 4).includes(t.next))) return false;
+        const between = thoughtOfTheirs(said, at, own);
+        if (!between) return false;
+        const next = said[at + 1] ?? '';
+        // "Lustig convinced him" is no belief of Lustig's; "Lustig was convinced" is.
+        if (OWN_STATE.has(w) && w !== 'worried' && !between.some((x) => BECAME.has(x))) return false;
         if (!OWN_STATE.has(w) && w.endsWith('ed') && (ABOUT_THEM.has(next) || between.some((x) => BE.has(x))))
           return false;
-        return [...between, next].some((x) => DENIED.has(x)) === denied && !between.some((x) => others.has(x));
-      });
-    });
+        return [...between, next].some((x) => DENIED.has(x)) === denied;
+      }),
+    );
 }
 
 /** Feelings in plain adjectives and verbs, which the thought verbs miss ("Poisson was heartbroken", "he loved it"). */
@@ -363,7 +461,10 @@ function feelingsGiven(
   return [...new Set(out)];
 }
 
-/** How each verdict that is not ESTABLISHED must be worded (the episode's frame reads it too). */
+/**
+ * How each verdict that is not ESTABLISHED must be worded. A story's block must say it of that claim (evidence.ts,
+ * doubtTold); the episode's frame, which reads this table too, still goes by the words alone (KI-997).
+ */
 export const WORDING: Partial<Record<ClaimVerdict, { pattern: RegExp; kind: ScriptFindingKind; what: string }>> = {
   PROBABLE: { pattern: HEDGE_PATTERN, kind: 'PROBABLE_UNHEDGED', what: 'is PROBABLE but the narration does not hedge it ("records suggest", "probably", "it appears")' },
   DISPUTED: { pattern: DISPUTED_PATTERN, kind: 'DISPUTED_AS_FACT', what: 'is DISPUTED but the narration does not say it is disputed' },
@@ -475,12 +576,15 @@ function blockFindings(b: DraftBlock, sectionSeq: number, scope: ScriptScope, ou
     const rule = v ? WORDING[v] : undefined;
     if (!rule) continue;
     const mythOutside = v === 'MYTH' && b.infoClass !== 'UNCERTAIN';
-    if (mythOutside || !rule.pattern.test(text)) byKind.set(rule.kind, [...(byKind.get(rule.kind) ?? []), k]);
+    if (mythOutside || !doubtTold(text, k, b.claimKeys, scope.evidence))
+      byKind.set(rule.kind, [...(byKind.get(rule.kind) ?? []), k]);
   }
   for (const [kind, keys] of byKind) {
     const rule = Object.values(WORDING).find((r) => r!.kind === kind)!;
     const myth = kind === 'MYTH_AS_FACT' && b.infoClass !== 'UNCERTAIN' ? ` (and myth belongs in uncertain narration, not ${b.infoClass})` : '';
-    f(kind, `${keys.join(', ')} ${rule.what}${myth}${forFigures(keys)}`, keys);
+    // KI-997: who reads "nobody can prove" in the block and this finding beside it is told what is wrong with it.
+    const elsewhere = !myth && rule.pattern.test(text) ? ' (the doubt in it is about something else)' : '';
+    f(kind, `${keys.join(', ')} ${rule.what}${elsewhere}${myth}${forFigures(keys)}`, keys);
   }
 
   // Figures, people, names.

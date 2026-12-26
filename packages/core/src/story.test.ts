@@ -289,6 +289,7 @@ describe('Story Engine 2.0 scoring', () => {
       'It seemed to him',
       'He appeared to the crowd',
       'He appeared in court',
+      'It appeared three years later',
       'It appeared in the paper',
       'A neighbour reported a noise',
       'The theft was reported to the police',

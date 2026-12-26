@@ -1,9 +1,10 @@
 import { SCRIPT_STYLE_PROFILES, type ClaimVerdict } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
+import { normalizeBlock } from './draft.ts';
 import { NO_FICTION_DEVICES, SPOKEN_MARKING, writerSystemPrompt } from './prompts.ts';
 import { SCRIPT_BLOCKING, WORDING, checkScript, inventedInteriority, isBlocking, type ScriptFinding } from './rules.ts';
 import type { ScriptScope } from './scope.ts';
-import { HEDGE_LINES, NORRVIK, NORRVIK_TOLD, PLANTED_FAULTS } from './testing-lies.ts';
+import { ALARM, HEDGE_LINES, NORRVIK, NORRVIK_TOLD, PLANTED_FAULTS, STOVE } from './testing-lies.ts';
 import { syntheticDraft, syntheticScope, type SyntheticSpec } from './testing.ts';
 
 /**
@@ -43,7 +44,11 @@ const kinds = (fs: readonly ScriptFinding[]) => fs.map((f) => f.kind);
 describe('words of doubt beside a claim that is not established', () => {
   for (const h of HEDGE_LINES) {
     const rule = WORDING[h.verdict]!;
-    const say = story({ claims: [{ key: 'C001', statement: h.statement, verdict: h.verdict }] }, 'UNCERTAIN');
+    const claims: SyntheticSpec['claims'] = [
+      { key: 'C001', statement: h.statement, verdict: h.verdict },
+      { key: 'C002', statement: 'Karl Vinter was questioned.' },
+    ];
+    const say = story({ claims }, 'UNCERTAIN');
     it.each(bothWays(h.honest))(`${h.verdict}, honest: %s`, (line) => {
       expect(stops(say(line, ['C001']))).toEqual([]);
     });
@@ -104,6 +109,26 @@ describe('the words the writer is told to use pass the rule they are given for',
     for (const p of bothWays(phrases))
       expect(inventedInteriority(`Vinter feared prison, or so one guesses: ${p}.`, ['vinter']), p).toBeNull();
     expect(inventedInteriority('Vinter feared prison.', ['vinter'])).toBe('Vinter feared prison.');
+  });
+});
+
+describe('a doubt told as fact beside an established claim', () => {
+  const scope = scopeOf(NORRVIK);
+  // KI-997: called uncertain by the code, such a block had no claim whose verdict asks for words of doubt, and passed.
+  it.each([
+    ['DOCUMENTED', 'B9', 'C010', STOVE, 'CLASS_MISMATCH'],
+    ['DOCUMENTED', 'B3', 'C001', ALARM, 'CLASS_MISMATCH'],
+    ['FRAMING', 'B3', 'C001', ALARM, 'FRAMING_WITH_FACTS'],
+    ['DOCUMENTED', 'B9', 'C011', STOVE, 'UNVERIFIED_AS_FACT'],
+    ['FRAMING', 'B3', 'C006', ALARM, 'PROBABLE_UNHEDGED'],
+  ] as const)('stops, written as %s on %s citing %s: %s', (infoClass, beat, claim, text, kind) => {
+    const visual = { intent: 'NONE' as const, mustShow: [], mustAvoid: [], priority: 'NORMAL' as const, note: '' };
+    const slip = { text, infoClass, beatIds: [beat], claimKeys: [claim], speakerId: null, speechKind: null, visual };
+    const as = normalizeBlock(slip, scope, [], 'Block 1.1');
+    const draft = syntheticDraft(scope, [
+      [{ text: as.text, infoClass: as.infoClass, beatIds: as.beatIds, claimKeys: as.claimKeys }],
+    ]);
+    expect(stops(checkScript(draft, scope, { target }).filter((f) => f.ref === '1.1'))).toContain(kind);
   });
 });
 
@@ -245,6 +270,56 @@ describe('a thought the evidence records', () => {
     expect(invented(text, cited)).toBe(true);
   });
 
+  /** One established claim, cited, and a line that gives somebody a thought: is it invented? */
+  const beside = (statement: string, line: string) => {
+    const names = ['Karl Vinter', 'Anders Lund', 'André Poisson', 'Victor Lustig'];
+    const people = names.map((name, i) => ({
+      ...{ id: `R${i + 1}`, name, kind: 'REAL_PERSON' as const },
+      ...{ description: 'Somebody.', claimKeys: ['C001'] },
+    }));
+    const told = story({ claims: [{ key: 'C001', statement }], cast: people });
+    return kinds(told(line, ['C001'])).includes('INVENTED_INTERIORITY');
+  };
+
+  it.each([
+    // Somebody else's thought, in a sentence that names him close before it.
+    ['Detectives told Vinter they suspected the night guard.', 'Vinter suspected the night guard.'],
+    ['Police arrested Vinter; detectives suspected sabotage.', 'Vinter suspected sabotage.'],
+    ['Police questioned Vinter, and detectives believed the guard.', 'Vinter believed the guard.'],
+    ['Police searched for Vinter and suspected a second man.', 'Vinter suspected a second man.'],
+    ['Lund told Vinter he feared prison.', 'Vinter feared prison.'],
+    ['Karl Vinter, his wife believed, was innocent.', 'Vinter believed his wife.'],
+    ['Detectives who questioned Vinter suspected the guard.', 'Vinter suspected the guard.'],
+    ['Detectives who questioned Lund and Vinter suspected the guard.', 'Vinter suspected the guard.'],
+    ['In 1991 detectives who questioned the electrician Karl Vinter suspected Lund.', 'Vinter suspected Lund.'],
+    ['Police questioned the wife of Vinter, who feared prison.', 'Vinter feared prison.'],
+    ['Police, who questioned Vinter, suspected the guard.', 'Vinter suspected the guard.'],
+    ['The wife of Vinter feared prison.', 'Vinter feared prison.'],
+    ["Vinter's wife feared prison.", 'Vinter feared prison.'],
+    ['Detectives believed that Vinter feared prison.', 'Vinter feared prison.'],
+    ['Vinter denied that he feared prison.', 'Vinter feared prison.'],
+    ['Lustig convinced Poisson.', 'Lustig believed him.'],
+  ])('is still invented beside "%s": %s', (statement, line) => {
+    expect(beside(statement, line)).toBe(true);
+  });
+
+  it.each([
+    ['In 1925 Poisson believed him.', 'Poisson believed him.'],
+    ['Soon after the sale Poisson suspected a trick.', 'Poisson suspected a trick.'],
+    ['The retired dealer André Poisson believed him.', 'Poisson believed him.'],
+    ['Poisson, a scrap dealer, believed him.', 'Poisson believed him.'],
+    ['Lustig hinted at a bribe and Poisson believed him.', 'Poisson believed him.'],
+    ['Police questioned Vinter, who feared prison.', 'Vinter feared prison.'],
+    ['In a hotel in Paris Lustig met Poisson, who believed him.', 'Poisson believed him.'],
+    ['Vinter later admitted that he feared prison.', 'Vinter feared prison.'],
+    ["Vinter's fear of prison kept him silent.", 'Vinter feared prison.'],
+    ['Records show that Poisson believed him.', 'Poisson believed him.'],
+    ['Poisson quickly grew suspicious.', 'Poisson suspected a trap.'],
+  ])('is on record in "%s": %s', (statement, line) => {
+    expect(beside(statement, line)).toBe(false);
+    expect(beside('Poisson and Vinter met.', line)).toBe(true);
+  });
+
   it('does not compare what the thought was about: that is the fact checker’s', () => {
     expect(invented('Poisson believed the tower was cursed.', ['C008'])).toBe(false);
   });
@@ -294,6 +369,23 @@ describe('a figure that stands only in a claim that is not established', () => {
     expect(weak.map((f) => f.detail)).toEqual([
       `Block 1.1: ${note}, which the block does not cite; check that it is right here`,
     ]);
+  });
+
+  it('stops a sum in words though its coin is unknown or not said', () => {
+    const kept = (statement: string, line: string) => {
+      const told = story({
+        claims: [
+          { key: 'C001', statement: 'The guard opened the door.' },
+          { key: 'C002', statement, verdict: 'UNVERIFIED' },
+        ],
+      });
+      return stops(told(line, ['C001']));
+    };
+    const both = ['DOCUMENTED_NOT_ESTABLISHED', 'UNVERIFIED_AS_FACT'];
+    expect(kept('The guard was paid fifty kronor.', 'The guard got fifty kronor.')).toEqual(both);
+    expect(kept('The guard was paid 50 pounds.', 'The guard got fifty quid.')).toEqual(both);
+    expect(kept('The guard was paid seventy francs.', 'They paid him seventy.')).toEqual(both);
+    expect(kept('The guard was paid seventy francs.', 'The guard was seventy.')).toEqual([]);
   });
 
   it.each([

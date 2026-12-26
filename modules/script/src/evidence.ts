@@ -1,11 +1,11 @@
-import { isYear, sentences, wordTokens, type EvidenceBase } from '@docengine/story/shared';
+import { extractFigures, isYear, sentences, wordTokens, type EvidenceBase } from '@docengine/story/shared';
 import { moneyMentions, unitFor } from '@docengine/writing';
 import { contentWords, topicWords } from './craft.ts';
 import { allBlocks, type DraftBlock, type ScriptDraft } from './draft.ts';
 import { scopeMoney } from './editorial.ts';
 import type { ScriptFinding } from './rules.ts';
 import { namedIn, realCast, type ScriptScope } from './scope.ts';
-import { PROBABILITY_PATTERN, isHedgePhrase, stem } from './wording.ts';
+import { DOUBTS, PROBABILITY_PATTERN, isHedgePhrase, stem } from './wording.ts';
 
 /**
  * Evidence invariants beyond figures, dates and quotation marks: a factual
@@ -24,7 +24,8 @@ import { PROBABILITY_PATTERN, isHedgePhrase, stem } from './wording.ts';
  *   or nearly) no longer cites the claim that supported it there.
  *
  * And one that only warns: FIGURE_OF_OTHER_FACT — a year or a sum that a
- * claim the block itself cites gives differently.
+ * claim the block itself cites gives differently. doubtTold serves the rules
+ * on uncertainty wording: a doubt about something else excuses no claim.
  *
  * Heuristics over words, stated as such: they catch the common ways an
  * assertion drifts from its evidence; the fact checker covers the rest.
@@ -42,6 +43,63 @@ const GENERIC = new Set(
 const generic = (w: string) => GENERIC.has(w) || GENERIC.has(stem(w));
 
 const quotationsOut = (text: string) => text.replace(/["“][^"”]*["”]/g, ' ');
+
+/** Words that say nothing of what is doubted: of the truth, of the evidence itself, of the figure a claim gives. */
+const SAYS_NOTHING = new Set(
+  (
+    'true truth fact facts sure certain story stories tale tales course honest honestly anyone anybody someone ' +
+    'record records source sources evidence proof account accounts version versions detail details ' +
+    // The sum two accounts give; and the halves of "didn't", "doesn't".
+    'sum figure figures number numbers amount don doesn didn isn wasn'
+  ).split(' '),
+);
+/** What words are about: the stems of the content words, and the figures. */
+const matter = (text: string): string[] => [
+  ...new Set([
+    ...contentWords(text)
+      .filter((w) => !generic(w) && !SAYS_NOTHING.has(w))
+      .map(stem),
+    ...extractFigures(text),
+  ]),
+];
+
+/**
+ * KI-997: does the text say the doubt this claim needs, of this claim? The words of doubt that always counted still
+ * count wherever they stand. Those added since are everyday words in a story of an unsolved case: "Nobody can prove
+ * that Vinter did it. The portrait was burned in a stove." doubts who did it, and tells the stove as fact. So a
+ * sentence with one of them counts when
+ * - it speaks of the claim: it shares a word or a figure that no other cited claim has, or doubts in the claim's own
+ *   words (a claim that a flock "seemed to have a leader");
+ * - or it says nothing but the doubt ("Nobody knows for sure.", "We only have his word for it.") and the claim stands
+ *   before it, or, where it opens the block, after it;
+ * - or no sentence tells the claim in words like its own: words cannot show then which one the doubt is about.
+ * A doubt in other words than the claim's ("nobody can prove the painting ever left the house") is not seen as one: it
+ * stops, as it did before those phrases counted.
+ */
+export function doubtTold(
+  text: string,
+  key: string,
+  claimKeys: readonly string[],
+  evidence: Pick<EvidenceBase, 'claim'>,
+): boolean {
+  const claim = evidence.claim(key);
+  const words = claim ? DOUBTS[claim.verdict] : undefined;
+  if (!claim || !words || words.anywhere.test(text)) return true;
+  if (!words.all.test(text)) return false;
+  const others = new Set(claimKeys.filter((k) => k !== key).flatMap((k) => matter(evidence.claim(k)?.statement ?? '')));
+  const own = matter(claim.statement).filter((w) => !others.has(w));
+  const said = sentences(text).map((s) => ({ s, shared: matter(s).filter((w) => own.includes(w)).length }));
+  const tells = (x: { shared: number }) => x.shared >= Math.max(1, Math.min(2, Math.ceil(own.length / 2)));
+  return said.some(({ s, shared }, i) => {
+    const doubt = words.all.exec(s);
+    if (!doubt) return false;
+    if (shared > 0 || !said.some(tells)) return true;
+    if (claim.statement.toLowerCase().includes(doubt[0].toLowerCase())) return true;
+    // "…, and he had been drinking" only adds to the doubt; "for it" and "of any of that" are no content words.
+    const besides = `${s.slice(0, doubt.index)} ${s.slice(doubt.index + doubt[0].length).split(/[,;:()—–]/)[0]}`;
+    return matter(besides).length === 0 && (i === 0 || said.slice(0, i).some(tells));
+  });
+}
 
 /** A block that says something "probably" happened when none of its claims is PROBABLE. */
 export function uncertaintyUpgrade(b: DraftBlock, scope: ScriptScope): ScriptFinding | null {
