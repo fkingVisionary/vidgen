@@ -215,7 +215,8 @@ describe('FINAL', () => {
     const f = await renderedEpisode(db);
     const s1 = f.stories[0]!;
     await approvedStoryboard(db, s1);
-    // S1 has spent most of its cap: after the fix's grant it has $0.70 left, and its render again is estimated at $1.50.
+    // S1 has spent most of its cap: after the fix's grant it has $0.70 left. Its render again is
+    // estimated at $1.50, and what a render needs is asked for: $2 over that (renderNeedUsd, KI-984).
     const cap = (await episodeBudget(db, f.episodeId)).members.find((m) => m.projectId === s1.projectId)!.capUsd;
     await seedCall(db, { projectId: s1.projectId, task: 'animation.render', actualUsd: cap + (FIX_ROUTE_ESTIMATES_USD.STORY_VISUAL - FIX_TAIL_USD) - 0.7 });
     s.ai.judgements.EPISODE_FINAL = [{ verdict: 'SEND_BACK', summary: 'One story shot lets the episode down (test).', fixes: [{ target: 'S1', instruction: 'The second shot is blurred: render it sharper.' }] }];
@@ -224,13 +225,13 @@ describe('FINAL', () => {
     const r = await look(s, f.episodeId);
     expect(r).toMatchObject({ outcome: 'HELD', status: 'AWAITING_APPROVAL' });
     const key = `fix-render-budget:${v1.id}:${s1.projectId}`;
-    expect((await escalations(f.frameProjectId)).at(-1)).toMatchObject({ kind: 'budget', code: 'budget', key, choices: [{ action: 'CONTINUE', label: 'Grant the story $0.80 and render it again' }] });
+    expect((await escalations(f.frameProjectId)).at(-1)).toMatchObject({ kind: 'budget', code: 'budget', key, choices: [{ action: 'CONTINUE', label: 'Grant the story $2.80 and render it again' }] });
     expect(s.renders).toHaveLength(0);
     await s.service.resume(f.episodeId, { action: 'CONTINUE' }, 'owner');
     expect(await look(s, f.episodeId)).toMatchObject({ status: 'PRODUCING' });
     expect(s.renders).toHaveLength(1);
     const forKey = (await grants(f.frameProjectId)).filter((g) => (g as { holdKey?: string }).holdKey === key);
-    expect(forKey.map((g) => [g.projectId, g.usd])).toEqual([[s1.projectId, 0.8]]);
+    expect(forKey.map((g) => [g.projectId, g.usd])).toEqual([[s1.projectId, 2.8]]);
     await look(s, f.episodeId);
     expect((await grants(f.frameProjectId)).filter((g) => (g as { holdKey?: string }).holdKey === key)).toHaveLength(1);
 
@@ -265,7 +266,7 @@ describe('FINAL', () => {
     await s.service.decideFinal(f.episodeId, { decision: 'REJECT', cutId: cut.id, reason: 'The second shot is blurred: render it sharper.', target: ['S1'], kind: 'visual' }, 'owner');
     expect(await look(s, f.episodeId)).toMatchObject({ outcome: 'HELD' });
     const key = `fix-render-budget:${cut.id}:${s1.projectId}`;
-    expect((await escalations(f.frameProjectId)).at(-1)).toMatchObject({ kind: 'budget', key, choices: [{ action: 'CONTINUE', label: 'Grant the story $1.50 and render it again' }], numbers: { estimateUsd: 1.5, grantUsd: 1.5 } });
+    expect((await escalations(f.frameProjectId)).at(-1)).toMatchObject({ kind: 'budget', key, choices: [{ action: 'CONTINUE', label: 'Grant the story $3.50 and render it again' }], numbers: { estimateUsd: 1.5, grantUsd: 3.5 } });
     const before = { committed: (await episodeBudget(db, f.episodeId)).committedUsd, over: (await member()).spentUsd - (await member()).capUsd };
     expect(before.over).toBeGreaterThan(20);
     await s.service.resume(f.episodeId, { action: 'CONTINUE' }, 'owner');
@@ -273,8 +274,8 @@ describe('FINAL', () => {
     expect(s.renders).toHaveLength(1);
     const mine = (await grants(f.frameProjectId)).filter((g) => (g as { holdKey?: string }).holdKey === key);
     expect(mine).toHaveLength(1);
-    expect(mine[0]!.usd).toBeCloseTo(before.over + 1.5, 2);
-    expect((await episodeBudget(db, f.episodeId)).committedUsd - before.committed).toBeCloseTo(1.5, 2);
+    expect(mine[0]!.usd).toBeCloseTo(before.over + 3.5, 2);
+    expect((await episodeBudget(db, f.episodeId)).committedUsd - before.committed).toBeCloseTo(3.5, 2);
     await costsAddUp(f);
   });
 
