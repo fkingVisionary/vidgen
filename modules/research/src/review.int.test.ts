@@ -172,7 +172,7 @@ describe('what the fact reviewer answers (KI-995; fake providers)', () => {
     // What the later writers read: the open questions, and the reason in the claim's notes.
     expect(content.openQuestions.slice(0, 2).map((q) => q.question)).toEqual(asked);
     expect(claim('C006')!.notes).toContain('Reviewer: the log is the older record');
-    expect(claim('C010')!.notes).not.toContain('Reviewer');
+    expect(claim('C010')!.notes ?? '').not.toContain('Reviewer');
   });
 
   it('an event that rests on a myth goes, unless the review calls the claim more than that', async () => {
