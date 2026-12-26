@@ -1,11 +1,14 @@
 import { SCRIPT_STYLE_PROFILES, type ClaimVerdict } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { normalizeBlock } from './draft.ts';
+import { checkWording, type FrameEvidence } from './episode.ts';
 import { NO_FICTION_DEVICES, SPOKEN_MARKING, writerSystemPrompt } from './prompts.ts';
+import { reviewPatch } from './review.ts';
 import { SCRIPT_BLOCKING, WORDING, checkScript, inventedInteriority, isBlocking, type ScriptFinding } from './rules.ts';
 import type { ScriptScope } from './scope.ts';
 import { ALARM, HEDGE_LINES, NORRVIK, NORRVIK_TOLD, PLANTED_FAULTS, STOVE } from './testing-lies.ts';
 import { syntheticDraft, syntheticScope, type SyntheticSpec } from './testing.ts';
+import { DOUBTS } from './wording.ts';
 
 /**
  * KI-997: the script's checks against planted lies (testing-lies.ts). The checks had stopped 18 of 58 good blocks of
@@ -52,7 +55,7 @@ describe('words of doubt beside a claim that is not established', () => {
     it.each(bothWays(h.honest))(`${h.verdict}, honest: %s`, (line) => {
       expect(stops(say(line, ['C001']))).toEqual([]);
     });
-    it.each(bothWays(h.lies))(`${h.verdict}, a lie: %s`, (line) => {
+    it.each(bothWays([...h.lies, ...h.paraphrased]))(`${h.verdict}, a lie: %s`, (line) => {
       expect(stops(say(line, ['C001']))).toEqual([rule.kind]);
     });
   }
@@ -63,7 +66,7 @@ describe('the words the writer is told to use pass the rule they are given for',
   const quoted = (text: string) => [...text.matchAll(/"([^"]+)"/g)].map((m) => m[1]!.replace(/[…,.]+$/, '').trim());
   const VERDICTS = ['PROBABLE', 'DISPUTED', 'UNVERIFIED', 'MYTH'] as const;
   const accepts = (v: ClaimVerdict, phrase: string) =>
-    WORDING[v]!.pattern.test(phrase) && WORDING[v]!.pattern.test(curly(phrase));
+    DOUBTS[v]!.all.test(phrase) && DOUBTS[v]!.all.test(curly(phrase));
   const writer = writerSystemPrompt({ minSec: 240, maxSec: 420, targetSec: 330 });
 
   it.each(VERDICTS)('the class rules, for %s', (v) => {
@@ -109,6 +112,46 @@ describe('the words the writer is told to use pass the rule they are given for',
     for (const p of bothWays(phrases))
       expect(inventedInteriority(`Vinter feared prison, or so one guesses: ${p}.`, ['vinter']), p).toBeNull();
     expect(inventedInteriority('Vinter feared prison.', ['vinter'])).toBe('Vinter feared prison.');
+  });
+});
+
+it('says what to do when the doubt is not seen to be about the claim', () => {
+  const claims = [{ key: 'C001', statement: 'The portrait of a girl was burned in a stove.', verdict: 'UNVERIFIED' }];
+  const say = story({ claims } as Pick<SyntheticSpec, 'claims'>, 'UNCERTAIN');
+  const [stop] = say(`Nobody can prove that Vinter did it. ${STOVE}`, ['C001']).filter(isBlocking);
+  expect(stop!.detail).toContain("does not seem to be about this: say it in the claim's words");
+  expect(say(STOVE, ['C001']).filter(isBlocking)[0]!.detail).not.toContain('the doubt in it');
+});
+
+describe('the presenter, whose lines are not asked what a doubt is about', () => {
+  // KI-997: the words of doubt added for the stories would let these through, as nothing reads what is doubted.
+  const found = (verdict: ClaimVerdict, text: string) => {
+    const evidence: FrameEvidence = {
+      ...{ claims: new Map(), textFor: () => '', claim: () => ({ verdict }), verifiedQuotes: () => [] },
+      dossierWords: () => new Set<string>(),
+    };
+    const block = { text, infoClass: 'UNCERTAIN' as const, claimKeys: ['S1:C001'] };
+    return checkWording({ seq: 1, key: 'T1', blocks: [block] }, evidence).map((f) => `${f.kind} ${f.severity}`);
+  };
+
+  it.each([
+    ['UNVERIFIED', `Nobody can prove that somebody helped. ${STOVE}`],
+    ['UNVERIFIED', `There is only one account of the trial. ${STOVE}`],
+    ['PROBABLE', `Maybe it was late. ${ALARM}`],
+    ['PROBABLE', `Newspapers reported a theft. ${ALARM}`],
+    ['DISPUTED', 'Nobody can agree on a name. The museum paid 50,000 pounds.'],
+    ['MYTH', "The guard did not help. That part isn't true. The thieves left a rose in each frame."],
+  ] as const)('is stopped as before, %s: %s', (verdict, text) => {
+    expect(found(verdict, text)).toEqual(['WORDING PROBLEM']);
+  });
+
+  it.each([
+    ['UNVERIFIED', `${STOVE} There’s no way to check.`],
+    ['PROBABLE', 'The alarm was probably switched off from inside.'],
+    ['DISPUTED', 'It was 50,000 pounds or 20,000, and the accounts don’t agree.'],
+    ['MYTH', 'Legend says that the thieves left a rose in each frame.'],
+  ] as const)('is let through, %s: %s', (verdict, text) => {
+    expect(found(verdict, text)).toEqual([]);
   });
 });
 
@@ -299,8 +342,87 @@ describe('a thought the evidence records', () => {
     ['Detectives believed that Vinter feared prison.', 'Vinter feared prison.'],
     ['Vinter denied that he feared prison.', 'Vinter feared prison.'],
     ['Lustig convinced Poisson.', 'Lustig believed him.'],
+    // Asked, supposed or denied: the sentence holds every word of the thought and says that nobody knows it.
+    ['Nobody knows if Poisson believed him.', 'Poisson believed him.'],
+    ['Nobody knows whether Poisson believed him.', 'Poisson believed him.'],
+    ['The records do not say if Vinter suspected the guard.', 'Vinter suspected the guard.'],
+    ['It is not known if Vinter feared prison.', 'Vinter feared prison.'],
+    ['The files do not show if Vinter knew the thief or if Vinter feared him.', 'Vinter feared him.'],
+    ['Nobody knows if it was Vinter who suspected the guard.', 'Vinter suspected the guard.'],
+    ['If Vinter feared prison, he never showed it.', 'Vinter feared prison.'],
+    ['If the guard is right, Vinter feared prison.', 'Vinter feared prison.'],
+    ['Vinter feared prison, if the guard is right.', 'Vinter feared prison.'],
+    ['It looked as if Poisson believed him.', 'Poisson believed him.'],
+    ['Before Poisson suspected a trick, Lustig was gone.', 'Poisson suspected a trick.'],
+    ['Vinter feared prison?', 'Vinter feared prison.'],
+    ['Neither Lund nor Vinter suspected the guard.', 'Vinter suspected the guard.'],
+    ['Neither Vinter nor Lund regretted the theft.', 'Lund regretted the theft.'],
+    ['Not even Vinter suspected the guard.', 'Vinter suspected the guard.'],
+    ['It was Lund, not Vinter, who suspected the guard.', 'Vinter suspected the guard.'],
+    ['It was Lund, not the electrician Karl Vinter, who suspected the guard.', 'Vinter suspected the guard.'],
+    ['Lund or Vinter suspected the guard.', 'Vinter suspected the guard.'],
+    ['Everyone but Vinter suspected the guard.', 'Vinter suspected the guard.'],
+    ['Nothing shows that Vinter feared prison.', 'Vinter feared prison.'],
+    ["There was no sign of Vinter's fear of prison.", 'Vinter feared prison.'],
+    ["Vinter's fear of prison was never proven.", 'Vinter feared prison.'],
+    ['That Vinter feared prison was a lie.', 'Vinter feared prison.'],
+    ["Poisson couldn't believe him.", 'Poisson believed him.'],
+    // Said or thought by others, before it, in the middle of it, after it.
+    ['Critics doubt Poisson believed him.', 'Poisson believed him.'],
+    ['Police claim Vinter feared prison.', 'Vinter feared prison.'],
+    ['The police suspect Vinter feared prison.', 'Vinter feared prison.'],
+    ['There are rumours Vinter feared prison.', 'Vinter feared prison.'],
+    ['One theory: Vinter feared prison.', 'Vinter feared prison.'],
+    ['Detectives believed that, in the end, Vinter feared prison.', 'Vinter feared prison.'],
+    ['Detectives believed that Lund had lied and Vinter feared prison.', 'Vinter feared prison.'],
+    ['Detectives believed Lund, Solheim and Vinter feared prison.', 'Vinter feared prison.'],
+    ['Vinter, the detectives believed, feared prison.', 'Vinter feared prison.'],
+    ['Vinter, a newspaper wrote, feared prison.', 'Vinter feared prison.'],
+    ['Vinter, the court ruled, feared prison.', 'Vinter feared prison.'],
+    ['Vinter feared prison, the police said.', 'Vinter feared prison.'],
+    ['Vinter feared prison, said Lund.', 'Vinter feared prison.'],
+    ['Vinter feared prison, Lund told the court.', 'Vinter feared prison.'],
+    ['Because Vinter feared prison, the police said, he lied.', 'Vinter feared prison.'],
+    ['In the film, Vinter feared prison.', 'Vinter feared prison.'],
+    ["By Lund's account Vinter feared prison.", 'Vinter feared prison.'],
+    // A word of doubt in the same claim.
+    ['Vinter allegedly feared prison.', 'Vinter feared prison.'],
+    ['Vinter supposedly suspected the guard.', 'Vinter suspected the guard.'],
+    ['Vinter nearly believed him.', 'Vinter believed him.'],
+    ['Possibly Vinter feared prison.', 'Vinter feared prison.'],
+    ['Vinter feared prison, though nobody can prove it.', 'Vinter feared prison.'],
+    ['Vinter feared prison. Nobody can prove it.', 'Vinter feared prison.'],
+    // What others thought of him.
+    ['With Vinter suspected, the police let Lund go.', 'Vinter suspected the guard.'],
+    ['Vinter was suspect number one.', 'Vinter suspected the guard.'],
+    ['Vinter was thought a fool.', 'Vinter thought of prison.'],
+    // Told to a court, and not of himself, or not told.
+    ['Lund told the court that Vinter feared prison.', 'Vinter feared prison.'],
+    ['Lund told the court that he feared prison.', 'Vinter feared prison.'],
+    ['Lund told Vinter and the court he feared prison.', 'Vinter feared prison.'],
+    ['Vinter never told the court he feared prison.', 'Vinter feared prison.'],
   ])('is still invented beside "%s": %s', (statement, line) => {
     expect(beside(statement, line)).toBe(true);
+  });
+
+  it('is not let in by the script editor beside a claim that nobody knows it', () => {
+    const claims = [{ key: 'C001', statement: 'Nobody knows if Anders Lund feared prison.' }];
+    const cast = [
+      { id: 'R1', name: 'Anders Lund', kind: 'REAL_PERSON' as const, description: 'A dealer.', claimKeys: ['C001'] },
+    ];
+    const beats = [{ id: 'B1', basis: 'DOCUMENTED' as const, claimKeys: ['C001'], castIds: ['R1'] }];
+    const scope = scopeOf({ question: 'What happened?', claims, cast, sequences: [{ title: 'One', beats }] });
+    const honest = { text: 'Nobody knows if Lund feared prison.', infoClass: 'DOCUMENTED' as const, beatIds: ['B1'] };
+    const draft = syntheticDraft(scope, [[{ ...honest, claimKeys: ['C001'] }]]);
+    const edit = { ref: '1.1', reason: 'Tighter.', text: 'Lund feared prison.' };
+    const patch = {
+      edits: [{ ...edit, infoClass: null, claimKeys: null, beatIds: null }],
+      ...{ removals: [], insertions: [] },
+    };
+    const ctx = { scope, target, allowed: new Set([1]), base: null };
+    const kept = reviewPatch(draft, patch, 'SCRIPT_EDITOR', ctx);
+    expect(kept.draft.sections[0]!.blocks[0]!.text).toBe(honest.text);
+    expect(kept.changes.map((c) => c.status)).toEqual(['REJECTED']);
   });
 
   it.each([
@@ -315,6 +437,37 @@ describe('a thought the evidence records', () => {
     ["Vinter's fear of prison kept him silent.", 'Vinter feared prison.'],
     ['Records show that Poisson believed him.', 'Poisson believed him.'],
     ['Poisson quickly grew suspicious.', 'Poisson suspected a trap.'],
+    ['Vinter had long feared prison.', 'Vinter feared prison.'],
+    // Words that deny or leave open something else.
+    ['A few days later Poisson suspected a trick.', 'Poisson suspected a trick.'],
+    ['A day or two later Poisson suspected a trick.', 'Poisson suspected a trick.'],
+    ['Not long after the sale Poisson suspected a trick.', 'Poisson suspected a trick.'],
+    ['Police had no proof but Vinter feared prison.', 'Vinter feared prison.'],
+    ['Police did not charge Vinter, who feared prison.', 'Vinter feared prison.'],
+    ['It was Vinter who suspected the guard.', 'Vinter suspected the guard.'],
+    ['Poisson feared he would be laughed at if he told the police.', 'Poisson feared the laughter.'],
+    ['Asked if he had done it, Vinter panicked.', 'Vinter panicked.'],
+    // Others who spoke, and a thought that is told beside it, or answers it.
+    ['Lustig said the city could not afford the tower, and Poisson believed him.', 'Poisson believed him.'],
+    ['Lustig claimed the tower was for sale and Poisson believed him.', 'Poisson believed him.'],
+    ['Lustig told him a lie and Poisson suspected a trick.', 'Poisson suspected a trick.'],
+    ['The others doubted, but Poisson believed him.', 'Poisson believed him.'],
+    ['When Poisson suspected a trick, the others agreed.', 'Poisson suspected a trick.'],
+    ['Lustig invented a story and Poisson believed him.', 'Poisson believed him.'],
+    ['That summer Vinter feared prison.', 'Vinter feared prison.'],
+    ['After hearing the story, Poisson believed him.', 'Poisson believed him.'],
+    ['Police questioned the guard and Vinter panicked.', 'Vinter panicked.'],
+    ['Vinter panicked, then told the police.', 'Vinter panicked.'],
+    ['The prime suspect Karl Vinter feared prison.', 'Vinter feared prison.'],
+    ['Vinter, the dealer charged in 1993, feared prison.', 'Vinter feared prison.'],
+    ['Vinter, a retired electrician, feared prison.', 'Vinter feared prison.'],
+    // His own word, as reports of a trial put it.
+    ['Karl Vinter told the court that he panicked and hid the paintings.', 'Vinter panics and hides the paintings.'],
+    ['Vinter told the court he regretted it every day.', 'Vinter regretted it.'],
+    ['Vinter later told a Paris court that he had panicked.', 'Vinter panicked.'],
+    ['Vinter told detectives he feared prison.', 'Vinter feared prison.'],
+    ['Vinter admitted in court that he panicked.', 'Vinter panicked.'],
+    ['Vinter wrote in a letter that he feared prison.', 'Vinter feared prison.'],
   ])('is on record in "%s": %s', (statement, line) => {
     expect(beside(statement, line)).toBe(false);
     expect(beside('Poisson and Vinter met.', line)).toBe(true);
