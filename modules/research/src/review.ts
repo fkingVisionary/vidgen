@@ -11,6 +11,13 @@ const REASON_MAX = 300;
 /** Where nothing was done about an issue. The gate and the page take every other word than "Applied" as open. */
 const LEFT = 'Left for human review';
 const FOR_YOU = 'For you to decide';
+/**
+ * KI-995: the claims were only marked, and each keeps its verdict. The gate lets that pass, but no later step makes the
+ * check: a critical remark that ends here goes on to the story's writer (openRemarks), and where a person decides on
+ * the research it is a question to them.
+ */
+const MARKED = 'Applied: flagged for verification';
+const MARKED_FOR_YOU = `${FOR_YOU}; marked to be checked`;
 
 /** The review could not run: said to the person who decides, and nothing is changed. */
 export const reviewUnavailable = (why: string): CoherenceIssue => ({
@@ -27,16 +34,19 @@ export const reviewUnavailable = (why: string): CoherenceIssue => ({
  * KI-995: a contradiction names both claims, and its one fix used to change both: the claim the records prove was
  * removed with the wrong one. A fix now changes the claims it names (appliesTo), and never another one in their place.
  * Where it names none and the issue is about several, only a fix that makes them less certain goes to all; any other
- * marks them to be checked.
+ * marks them to be checked. An issue that names its claims in appliesTo alone is about those.
  */
 export function applyReview(draft: DossierDraft, output: ReviewOutput, personReviews: boolean): CoherenceIssue[] {
   const known = new Set(draft.claims.map((c) => c.key));
   const claimIds = idsIn('claim', known);
   const read = (keys: readonly string[]) => [...new Set(keys.filter((k) => k.trim()).flatMap(claimIds))];
   return output.issues.map((issue) => {
-    const claimKeys = read(issue.claimKeys);
+    const only = read(issue.fix.appliesTo ?? []);
+    const named = read(issue.claimKeys);
+    const claimKeys = !named.some((k) => known.has(k)) && only.some((k) => known.has(k)) ? only : named;
     const left = { severity: issue.severity, description: issue.description, claimKeys };
-    const open = issue.severity === 'CRITICAL' && personReviews ? FOR_YOU : LEFT;
+    const asks = issue.severity === 'CRITICAL' && personReviews;
+    const open = asks ? FOR_YOU : LEFT;
     // The claims of these that an earlier fix of this review removed.
     const goneOf = (keys: readonly string[]) =>
       keys.filter((k) => known.has(k) && !draft.claims.some((c) => c.key === k));
@@ -44,9 +54,9 @@ export function applyReview(draft: DossierDraft, output: ReviewOutput, personRev
       const gone = goneOf(claimKeys);
       return { ...left, resolution: gone.length ? removedAlready(gone) : open };
     }
-    const only = read(issue.fix.appliesTo ?? []);
     const settled = only.length > 0 && goneOf(only).length === only.length;
-    return { ...left, resolution: applyFix(draft, issue.fix, claimKeys, only, settled) ?? open };
+    const marked = asks ? MARKED_FOR_YOU : MARKED;
+    return { ...left, resolution: applyFix(draft, issue.fix, claimKeys, only, settled, marked) ?? open };
   });
 }
 
@@ -73,7 +83,8 @@ function askedOf(f: Fix): string | null {
 
 /**
  * Applies one fix of an issue about `about` to the claims it is for (`only`; empty: it does not say). `settled`: every
- * claim it is for is removed already. Null: there was nothing to apply.
+ * claim it is for is removed already. `marked`: what to call it where the claims were only marked to be checked. Null:
+ * there was nothing to apply.
  */
 function applyFix(
   draft: DossierDraft,
@@ -81,6 +92,7 @@ function applyFix(
   about: readonly string[],
   only: readonly string[],
   settled: boolean,
+  marked: string,
 ): string | null {
   const asked = askedOf(f);
   if (!asked) return null;
@@ -89,7 +101,7 @@ function applyFix(
   const reason = f.rationale.trim() ? ` (${f.rationale.trim()})` : '';
   const flag = (claims: readonly DraftClaim[], why = '') => {
     for (const c of claims) c.needsVerification = true;
-    return `Applied: flagged for verification: ${claims.map((c) => c.key).join(', ')}${why}${reason}`;
+    return `${marked}: ${claims.map((c) => c.key).join(', ')}${why}${reason}`;
   };
   const named = here(about);
   const chosen = named.filter((c) => only.includes(c.key));
@@ -119,8 +131,9 @@ function applyFix(
       for (const t of targets) t.confidence = f.confidence;
       return `Applied: confidence${whose} → ${f.confidence}${reason}`;
     case 'SET_NEEDS_VERIFICATION':
-      for (const t of targets) t.needsVerification = true;
-      return `Applied: flagged for verification${whose && `: ${keys}`}${reason}`;
+      // No later prompt shows the mark. The notes are shown to the writers of the story and of its script.
+      for (const t of targets) t.notes = withReason(t, f.rationale);
+      return flag(targets);
     case 'REMOVE_CLAIM':
       draft.claims = draft.claims.filter((c) => !targets.includes(c));
       return `Applied: removed ${keys}${reason}`;
@@ -130,8 +143,9 @@ function applyFix(
 }
 
 /**
- * KI-995: a claim's notes with the reviewer's reason for its new verdict. The gate asks for the reason of a dispute
- * there; where the reviewer gave none, the evidence against the claim is named instead (normalizeDraft), if it has any.
+ * KI-995: a claim's notes with the reviewer's reason for its new verdict or its mark. The gate asks for the reason of a
+ * dispute there; where the reviewer gave none, the evidence against the claim is named instead (normalizeDraft), if it
+ * has any.
  */
 function withReason(c: DraftClaim, rationale: string): string {
   const why = oneLine(rationale, REASON_MAX);
@@ -142,11 +156,13 @@ function withReason(c: DraftClaim, rationale: string): string {
 
 /** Whether nothing was done about an issue. */
 const isOpen = (i: CoherenceIssue) => !i.resolution.startsWith('Applied');
+const onlyMarked = (i: CoherenceIssue) => i.resolution.startsWith(MARKED);
 
 /**
  * KI-995: what the review left open, as open questions of the dossier, first. The summary goes to the story's writer
- * whole, so a remark about it that stayed in the report alone was lost exactly where it matters. Critical remarks, and
- * major ones that no claim carries (about the summary or a section, which no fix can change).
+ * whole, so a remark about it that stayed in the report alone was lost exactly where it matters. Critical remarks, also
+ * those that only marked their claims, and major ones that no claim carries (about the summary or a section, which no
+ * fix can change).
  */
 export function openRemarks(
   draft: DossierDraft,
@@ -154,7 +170,11 @@ export function openRemarks(
 ): DossierDraft['content']['openQuestions'] {
   const keys = new Set(draft.claims.map((c) => c.key));
   return issues
-    .filter((i) => isOpen(i) && (i.severity === 'CRITICAL' || (i.severity === 'MAJOR' && !i.claimKeys.length)))
+    .filter((i) =>
+      i.severity === 'CRITICAL'
+        ? isOpen(i) || onlyMarked(i)
+        : isOpen(i) && i.severity === 'MAJOR' && !i.claimKeys.length,
+    )
     .map((i) => ({
       question: i.description,
       whyUnresolved: 'The fact review raised this and could not settle it: never state it as settled',

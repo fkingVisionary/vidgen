@@ -154,6 +154,27 @@ describe('what the fact reviewer answers (KI-995; fake providers)', () => {
     }
   });
 
+  it.each(['L0', 'L1'] as const)('a critical remark that only marks its claims reaches people: %s', async (level) => {
+    const mark = fix('SET_NEEDS_VERIFICATION', { appliesTo: ['C006'] });
+    const asked = ['C006 is wrong', 'C006 or C010 is wrong'];
+    const s = setup([
+      issue({ description: asked[0], claimKeys: ['C006'], fix: mark }),
+      issue({ description: asked[1], claimKeys: ['C006', 'C010'], fix: fix('REMOVE_CLAIM') }),
+    ]);
+    const { projectId, job } = await research(s, level);
+    // The research is not thrown away for it at any level; where the owner decides it is a question above Approve.
+    expect(job.status).toBe('SUCCEEDED');
+    const { claim, report, content } = await newest(projectId);
+    const said = { L0: 'For you to decide; marked to be checked: C006', L1: 'Applied: flagged for verification: C006' };
+    for (const i of report.coherenceIssues) expect(i.resolution).toContain(said[level]);
+    const coherent = report.checks.find((c) => c.id === 'internally_coherent');
+    expect(coherent?.status).toBe(level === 'L0' ? 'WARN' : 'PASS');
+    // What the later writers read: the open questions, and the reason in the claim's notes.
+    expect(content.openQuestions.slice(0, 2).map((q) => q.question)).toEqual(asked);
+    expect(claim('C006')!.notes).toContain('Reviewer: the log is the older record');
+    expect(claim('C010')!.notes).not.toContain('Reviewer');
+  });
+
   it('an event that rests on a myth goes, unless the review calls the claim more than that', async () => {
     const event = { date: '1637', event: 'Everyone is ruined', approximate: false, claimKeys: ['C003'] };
     const told = async (issues: Issue[]) => {

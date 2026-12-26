@@ -72,11 +72,15 @@ const FACTS_NAMED = 3;
 /**
  * KI-995: what the automatic check of the facts could not settle, critical first: the owner reads it before Approve,
  * not on the last tab. A remark about a claim that is not critical is on its tab; one about no claim (the summary, a
- * date list) is here too, because no fix can reach it. A check that did not run is said as that.
+ * date list) is here too, because no fix can reach it. A critical one that only marked its claims to be checked is
+ * open at every level: no later step makes that check. A check that did not run is said as that.
  */
 export function openRemarks(d: Pick<DossierView, 'qualityReport' | 'claims'>): LeftToYou[] {
-  const open = (d.qualityReport?.coherenceIssues ?? []).filter((i) => !i.resolution.startsWith('Applied'));
-  const critical = open.filter((i) => i.severity === 'CRITICAL');
+  const issues = d.qualityReport?.coherenceIssues ?? [];
+  const open = issues.filter((i) => !i.resolution.startsWith('Applied'));
+  const critical = issues.filter(
+    (i) => i.severity === 'CRITICAL' && /^(?!Applied)|^Applied: flagged for verification/.test(i.resolution),
+  );
   const loose = open.filter((i) => i.severity === 'MAJOR' && i.claimKeys.length === 0);
   return [...critical, ...loose].map((i) => ({
     text: i.description.startsWith('Automated coherence review unavailable')
@@ -99,6 +103,8 @@ const LETTER = "[\\p{L}\\p{N}'’-]";
 const ACCUSED =
   '(?:suspected|accused|arrested|charged(?! (?:[$£€]|\\d|for\\b))|indicted|prosecuted|tried(?! to\\b)|on trial|' +
   '(?:an?|the) (?:\\w+ )?suspect)';
+/** Which of these words say that the police or a court had them: the others say only what somebody thought. */
+const TAKEN_UP = /\b(?:arrest|charged|indict|prosecut|tried\b|trial\b|case against)/i;
 /** The sentence itself, where no fact says "sentenced": "got eight years in prison", "transported for life". */
 const SENTENCE = [
   '(?:years?|months?)[’\']? (?:(?:in|of|at) )?(?:prison|jail|gaol|hard labou?r|penal servitude|transportation)',
@@ -123,15 +129,26 @@ const ENDED = new RegExp(
     '(?:was|were|been) (?:cleared|released|freed|discharged)|cleared (?:of|him|her|them)',
   'i',
 );
-/** That it ended for all of them, with no name: "All three were found guilty", "The charges were dropped". */
+/** A sentence with no word of prison, where a fact gives it to a person by name: "got eight years". */
+const YEARS = '(?:\\d+|[a-z]+(?:-[a-z]+)?) years?(?= (?:for|and)\\b|[.,;]|$)';
+const COUNTS: Record<string, number> = {
+  two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
+};
+/**
+ * That it ended for all of them, with no name: "All three were found guilty", "The charges were dropped". It holds
+ * who that is: "both", a number, or the charges or the case.
+ */
 const TOGETHER = new RegExp(
-  '\\b(?:(?:all|both|each)(?: (?:of )?(?:the|them))?|they|the)' +
-    '(?: (?:two|three|four|five|six|seven|eight|nine|ten|\\d+))?' +
+  '\\b(?:(?:all|(both)|each)(?: (?:of )?(?:the|them))?|they|the)' +
+    `(?: (${Object.keys(COUNTS).join('|')}|\\d+))?` +
     '(?: (?:men|women|people|brothers|sisters|thieves|robbers|gang|defendants|accused|suspects))?' +
-    '(?= (?:was|were|are|is|got|received|had|(?:charges?|case)(?! (?:against|of|for)\\b))\\b)' +
+    '(?= (?:was|were|are|is|got|received|had|(charges?|case)(?! (?:against|of|for)\\b))\\b)' +
     `[^.;]{0,80}?(?:${CASE_ENDED})`,
   'i',
 );
+/** No ending of this case: a conviction for another crime, or, told of all of them, that they had none for one. */
+const OTHER_CASE = /\bconvicted (?:of|for) (?:\w+ )?(?:other|another|earlier|previous)\b/gi;
+const NOT_CONVICTED_OF = /\b(?:never|not) (?:\w+ )?convicted (?:of|for)\b/gi;
 /** That it ended for everyone in the story. */
 const NOBODY = /\b(?:no one|nobody) (?:was|has|had) (?:ever )?(?:been )?(?:charged|tried|convicted|caught)\b/i;
 
@@ -143,11 +160,18 @@ function calledBy(name: string, others: readonly string[]): string[] {
   return own.length ? own : words(name).length ? [name] : [];
 }
 
-/** Whether a fact tells the ending for all of them together: no person's name stands between "all three" and it. */
-function endedTogether(fact: string, namedIn: (text: string) => number): boolean {
-  const said = TOGETHER.exec(fact);
+/** Whom an ending told with no names is about: so many of them, everybody, or "they", which does not say how many. */
+type Together = number | 'everybody' | 'they';
+
+/** Whom a fact tells the ending of together (null: of nobody): no person's name stands between "all three" and it. */
+function endedTogether(fact: string, namedIn: (text: string) => number): Together | null {
+  const said = TOGETHER.exec(fact.replace(OTHER_CASE, ' ').replace(NOT_CONVICTED_OF, ' '));
   // One that names two or more is about those: "Harris and Lee were tried, and both were convicted".
-  return !!said && namedIn(said[0]) === 0 && namedIn(fact) < 2;
+  if (!said || namedIn(said[0]) > 0 || namedIn(fact) > 1) return null;
+  const [, both, number, charges] = said;
+  if (charges) return 'everybody';
+  if (both) return 2;
+  return number ? (COUNTS[number.toLowerCase()] ?? Number(number)) : 'they';
 }
 
 /** Finds a person in a fact by what the facts call them; null: the name has no word to find them by. */
@@ -160,7 +184,7 @@ function whoIs(name: string, others: readonly string[]): string | null {
  * KI-995: the people the research shows as suspected, accused, arrested or tried, with no fact that says how it ended
  * for them. A video that leaves a real person there may leave a cleared one under suspicion. A note for the person who
  * decides, read off the words: it may ask about a person whose ending is told in other words, and it blocks nothing.
- * An ending told of all of them together stands for each (endedTogether).
+ * An ending told of all of them together stands for as many as it can be about (sharesEnding).
  */
 export function unfinishedCases(d: Pick<DossierView, 'content' | 'claims'>): string[] {
   const facts = d.claims.filter((c) => c.verdict !== 'MYTH');
@@ -170,11 +194,10 @@ export function unfinishedCases(d: Pick<DossierView, 'content' | 'claims'>): str
   const people = figures.map((k) => plain(k.name));
   const called = people.map((name, i) => whoIs(name, people.filter((_, x) => x !== i)));
   const namedIn = (text: string) => called.filter((who) => who && new RegExp(who, 'u').test(text)).length;
-  if (facts.some((c) => endedTogether(c.statement, namedIn))) return [];
-  return people.filter((_, i) => {
-    const who = called[i];
-    if (!who) return false;
-    const surname = `(?: \\p{Lu}${LETTER}*){0,2}`;
+  const surname = `(?: \\p{Lu}${LETTER}*){0,2}`;
+  // The words that show each of them as a suspect, or as arrested or tried (none: no fact does).
+  const shown = called.map((who) => {
+    if (!who) return [];
     const between = `(?:, [^,.;]{1,60},| and \\p{Lu}${LETTER}*${surname})?`;
     const gap = `(?:(?!(?:by|that|after|when|and|with|for|in|on|at|to|as)\\b)${LETTER}+ ){0,3}`;
     const accused = new RegExp(
@@ -187,12 +210,52 @@ export function unfinishedCases(d: Pick<DossierView, 'content' | 'claims'>): str
       ].join('|'),
       'u',
     );
-    if (!facts.some((c) => accused.test(c.statement))) return false;
+    return facts.flatMap((c) => accused.exec(c.statement)?.[0] ?? []);
+  });
+  const joint = facts.flatMap((c) => {
+    const of = endedTogether(c.statement, namedIn);
+    return of ? [{ key: c.key, of }] : [];
+  });
+  const settled = sharesEnding(shown, joint, (i, key) => figures[i]!.claimKeys.includes(key));
+  return people.filter((_, i) => {
+    const who = called[i];
+    if (!who || !shown[i]!.length || settled(i)) return false;
     // The person's own facts are theirs also where a sentence says "he" and no name.
     const theirs = figures[i]!.claimKeys;
     const about = facts.filter((c) => theirs.includes(c.key) || new RegExp(who, 'u').test(c.statement));
-    return !about.some((c) => ENDED.test(c.statement));
+    const got = `(?:got|received|was given) ${YEARS}`;
+    const years = new RegExp(`${who}${surname} ${got}|gave ${who}${surname} ${YEARS}`, 'u');
+    return !about.some((c) => ENDED.test(c.statement.replace(OTHER_CASE, ' ')) || years.test(c.statement));
   });
+}
+
+/**
+ * KI-995: which people an ending told of them together settles. It used to stand for everybody in the story, also for a
+ * suspect who was not one of "all three". `shown`: the words that show each person as a suspect, or as arrested or
+ * tried. `joint`: the facts that tell such an ending. `isOf`: whether the research gives a fact to a person.
+ */
+function sharesEnding(
+  shown: readonly string[][],
+  joint: readonly { key: string; of: Together }[],
+  isOf: (person: number, key: string) => boolean,
+): (person: number) => boolean {
+  if (!joint.length) return () => false;
+  if (joint.some((x) => x.of === 'everybody')) return () => true;
+  // "They" are as many as another of these facts counts: "All three were convicted", "They were sentenced in May".
+  const counted = joint.flatMap((x) => (typeof x.of === 'number' ? [x.of] : []));
+  const count = counted.length ? Math.max(...counted) : null;
+  // Where the research gives such a fact to as many people as it is about, it is their own fact and nobody else's.
+  const theirs = shown.filter((_, i) => joint.some((x) => isOf(i, x.key))).length;
+  if (theirs >= (count ?? 2)) return () => false;
+  const suspects = shown.filter((words) => words.length).length;
+  const takenUp = shown.map((words) => words.some((w) => TAKEN_UP.test(w)));
+  const taken = takenUp.filter(Boolean).length;
+  if (count !== null && shown.length <= count) return () => true;
+  // Nobody was arrested or tried in these facts: it is about the suspects, if they are as many.
+  if (!taken) return () => (count === null ? suspects > 1 : suspects === count);
+  // Otherwise about those who were, if it can be about all of them. Nobody can tell whether a person who was only
+  // suspected is one of them, also where the number would fit: an arrest told in other words is not seen here.
+  return (person) => takenUp[person]! && taken <= (count ?? taken);
 }
 
 /** Everything the research leaves to the person who decides on it, for above the approve buttons (none: nothing). */

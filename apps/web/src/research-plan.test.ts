@@ -121,6 +121,19 @@ describe('what the check of the facts left to the owner (KI-995)', () => {
     expect(openRemarks({ ...d, qualityReport: null })).toEqual([]);
   });
 
+  it('asks about a critical remark that only marked its facts, at every level', () => {
+    // As applyReview words it (modules/research/src/review.ts): where a person decides, and where the Judge does.
+    for (const said of ['For you to decide; marked to be checked', 'Applied: flagged for verification']) {
+      const asked = (o: Partial<CoherenceIssue>) => {
+        const remark = left({ claimKeys: ['C001'], resolution: `${said}: C001 (why)`, ...o });
+        return openRemarks(dossier(['He was convicted.'], [], [remark]));
+      };
+      const text = 'The summary says he was paid; no fact does';
+      expect(asked({})).toEqual([{ text, about: ['C001: He was convicted.'] }]);
+      expect(asked({ severity: 'MAJOR' })).toEqual([]);
+    }
+  });
+
   it('says plainly that the check did not run', () => {
     const description = 'Automated coherence review unavailable: ProviderError HTTP 500';
     const [said] = openRemarks(dossier([], [], [left({ severity: 'MAJOR', description })]));
@@ -202,7 +215,79 @@ describe('what the check of the facts left to the owner (KI-995)', () => {
     ],
     ['they', ['Tom Harris was tried.', 'They were acquitted within the hour.'], ['Tom Harris'], []],
     ['the charges', ['Tom Harris was charged with theft.', 'The charges were dropped.'], ['Tom Harris'], []],
+    [
+      'the case was never solved, for the one who was only suspected',
+      ['Tom Harris was suspected.', 'The case was never solved.'],
+      ['Tom Harris', 'Ann Lee', 'Jo Kay'],
+      [],
+    ],
+    [
+      'both, of the two who were tried',
+      ['Tom Harris and Ann Lee were tried.', 'Inspector Jo Kay arrested them.', 'Both were convicted.'],
+      ['Tom Harris', 'Ann Lee', 'Inspector Jo Kay'],
+      [],
+    ],
+    [
+      'both, of the two who were suspected',
+      ['Police suspected Tom Harris.', 'Police suspected Ann Lee.', 'Both were convicted.', 'Jo Kay found the van.'],
+      ['Tom Harris', 'Ann Lee', 'Jo Kay'],
+      [],
+    ],
+    [
+      'they, with nobody but them suspected',
+      ['Police suspected Tom Harris.', 'Police suspected Ann Lee.', 'They were convicted.', 'Jo Kay found the van.'],
+      ['Tom Harris', 'Ann Lee', 'Jo Kay'],
+      [],
+    ],
+    // Years with no word of prison, for a person by name.
+    ['the court gave him', ['Harris was tried.', 'The court gave Tom Harris eight years.'], ['Tom Harris'], []],
+    ['he got', ['Harris was tried.', 'Harris got twenty-two years for the theft.'], ['Tom Harris'], []],
+    // A joint ending settles as many people as it can be about, and not the suspect beside them.
+    ...['All three were convicted in 2017.', 'The three thieves were found guilty in 2017.']
+      .concat('They were sentenced to eight, seven and six years in prison.')
+      .map((ending): [string, string[], string[], string[]] => [
+        `one who was only suspected, beside: ${ending}`,
+        ['Jo Kay, a guard, was suspected of helping.', ending],
+        ['Tom Harris', 'Ann Lee', 'Max Orr', 'Jo Kay'],
+        ['Jo Kay'],
+      ]),
+    [
+      'one who was only suspected, beside three who were arrested',
+      [
+        'Tom Harris was arrested.',
+        'Ann Lee and Max Orr were arrested in May.',
+        'Jo Kay was suspected of helping.',
+        'All three were convicted.',
+        'They were sentenced in June.',
+      ],
+      ['Tom Harris', 'Ann Lee', 'Max Orr', 'Jo Kay'],
+      ['Jo Kay'],
+    ],
+    [
+      'the same, where the arrest of one of the three is not seen',
+      ['Tom Harris was arrested.', 'Ann Lee was arrested.', 'Police suspected Jo Kay.', 'All three were convicted.'],
+      ['Tom Harris', 'Ann Lee', 'Max Orr', 'Jo Kay'],
+      ['Jo Kay'],
+    ],
+    [
+      'more people arrested than it counts, but for the one whose ending is told',
+      ['Tom Harris and Ann Lee were arrested.', 'Jo Kay was arrested.', 'Both were convicted.', 'Lee was jailed.'],
+      ['Tom Harris', 'Ann Lee', 'Jo Kay'],
+      ['Tom Harris', 'Jo Kay'],
+    ],
     // Words of that kind about something else, which still ask.
+    [
+      'what a gang was not convicted of',
+      ['Tom Harris was arrested.', 'The gang was never convicted of the earlier burglaries.'],
+      ['Tom Harris'],
+      ['Tom Harris'],
+    ],
+    [
+      'an earlier conviction of his own',
+      ['Tom Harris was arrested.', 'Harris had been convicted of two earlier burglaries.'],
+      ['Tom Harris'],
+      ['Tom Harris'],
+    ],
     [
       'both, of two who are named',
       ['Jo Kay was charged.', 'Tom Harris and Ann Lee were tried, and both were convicted.'],
@@ -254,6 +339,15 @@ describe('what the check of the facts left to the owner (KI-995)', () => {
     expect(unfinishedCases(d)).toEqual(['Tom Harris']);
     d.content.keyFigures[0]!.claimKeys = ['C001', 'C002'];
     expect(unfinishedCases(d)).toEqual([]);
+  });
+
+  it('a joint ending the research gives to as many people as it is about is about them alone', () => {
+    const people = ['Tom Harris', 'Ann Lee', 'Jo Kay'];
+    for (const ending of ['Both were convicted.', 'They were convicted.']) {
+      const d = dossier(['Harris and Lee were arrested.', 'Jo Kay was arrested later.', ending], people);
+      for (const f of d.content.keyFigures.slice(0, 2)) f.claimKeys = ['C003'];
+      expect(unfinishedCases(d)).toEqual(['Jo Kay']);
+    }
   });
 
   it('asks nothing for a myth, and puts the note after the questions', () => {

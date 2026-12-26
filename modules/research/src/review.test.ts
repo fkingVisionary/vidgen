@@ -75,7 +75,7 @@ describe('a fix changes the claims it is for (KI-995)', () => {
       'so does the mark to check them',
       { action: 'SET_NEEDS_VERIFICATION' },
       ['C008 ESTABLISHED to check', 'C015 ESTABLISHED to check'],
-      /^Applied: flagged for verification$/,
+      /^Applied: flagged for verification: C008, C015$/,
     ],
     [
       'removing is not guessed',
@@ -118,6 +118,19 @@ describe('a fix changes the claims it is for (KI-995)', () => {
     }
   });
 
+  // The answer has two lists of claims, and a fix may name its claim in the second alone.
+  it.each<[string, string[], string[], string[], string[], string]>([
+    ['only there', [], ['C008'], ['C015 ESTABLISHED'], ['C008'], 'Applied: removed C008'],
+    ['there, and no claim there is', ['C404'], ['c8'], ['C015 ESTABLISHED'], ['C008'], 'Applied: removed C008'],
+    ['in neither', [], [], ['C008 ESTABLISHED', 'C015 ESTABLISHED'], [], 'Left for human review'],
+    ['there, an unknown one', [], ['C099'], ['C008 ESTABLISHED', 'C015 ESTABLISHED'], [], 'Left for human review'],
+  ])('a claim named %s', (_name, claimKeys, appliesTo, after, about, resolution) => {
+    const draft = two();
+    const [issue] = applyReview(draft, answer({ claimKeys, fix: { action: 'REMOVE_CLAIM', appliesTo } }), false);
+    expect(states(draft)).toEqual(after);
+    expect(issue).toMatchObject({ claimKeys: about, resolution });
+  });
+
   // Two issues name the same two claims, and the first removes the wrong one: only the right one is left to be hit.
   it.each<[string, { claimKeys?: string[]; fix: Partial<Issue['fix']> }[], string[], RegExp]>([
     [
@@ -142,25 +155,25 @@ describe('a fix changes the claims it is for (KI-995)', () => {
       'a second removal that does not say which one',
       [{ fix: { action: 'REMOVE_CLAIM', appliesTo: ['C008'] } }, { fix: { action: 'REMOVE_CLAIM' } }],
       ['C015 ESTABLISHED to check'],
-      /^Applied: flagged for verification: C015; which of them to change was not said \(remove\)$/,
+      /^For you to decide; marked to be checked: C015; which of them to change was not said \(remove\)$/,
     ],
     [
       'a fix for a claim the issue does not name',
       [{ claimKeys: ['C015'], fix: { action: 'REMOVE_CLAIM', appliesTo: ['C008'] } }],
       ['C008 ESTABLISHED to check', 'C015 ESTABLISHED to check'],
-      /^Applied: flagged for verification: C008, C015; its fix \(remove\) was for C008$/,
+      /^For you to decide; marked to be checked: C008, C015; its fix \(remove\) was for C008$/,
     ],
     [
       'a fix for a claim there is not',
       [{ claimKeys: ['C015'], fix: { action: 'SET_VERDICT', verdict: 'MYTH', appliesTo: ['C099'] } }],
       ['C008 ESTABLISHED', 'C015 ESTABLISHED to check'],
-      /^Applied: flagged for verification: C015; its fix \(verdict MYTH\) was for C099$/,
+      /^For you to decide; marked to be checked: C015; its fix \(verdict MYTH\) was for C099$/,
     ],
     [
       'an issue about one claim that is here and one that never was',
       [{ claimKeys: ['C015', 'C404'], fix: { action: 'REMOVE_CLAIM' } }],
       ['C008 ESTABLISHED', 'C015 ESTABLISHED to check'],
-      /^Applied: flagged for verification: C015; which/,
+      /^For you to decide; marked to be checked: C015; which/,
     ],
     // Honest ones, which still do what they say.
     [
@@ -227,6 +240,14 @@ describe("the reviewer's reason goes into the claim's notes (KI-995)", () => {
     applyReview(draft, answer({ claimKeys: ['C001'], fix: { action: 'SET_VERDICT', verdict, rationale } }), false);
     expect(draft.claims[0]).toMatchObject({ verdict, notes });
   });
+
+  it('also where the claim is only marked to be checked: no later prompt shows the mark', () => {
+    const draft = draftOf([claim('C001', 'He was convicted'), claim('C002', 'He was paid')]);
+    const fix = { action: 'SET_NEEDS_VERIFICATION', rationale: 'the record says acquitted' } as const;
+    applyReview(draft, answer({ severity: 'MAJOR', claimKeys: ['C001'], fix }), true);
+    const reason = 'Reviewer: the record says acquitted';
+    expect(draft.claims.map((c) => [c.notes, c.needsVerification])).toEqual([[reason, true], ['', false]]);
+  });
 });
 
 describe('what the review leaves open (KI-995)', () => {
@@ -250,9 +271,50 @@ describe('what the review leaves open (KI-995)', () => {
     const unknown = issues(true, { claimKeys: ['C001', 'C404'], fix: {} });
     expect(unknown.carried).toEqual([expect.objectContaining({ claimKeys: ['C001'] })]);
     // Settled, small, or carried by the claim it is about.
-    expect(issues(true, { claimKeys: ['C001'], fix: { action: 'SET_NEEDS_VERIFICATION' } }).carried).toEqual([]);
+    expect(issues(true, { claimKeys: ['C001'], fix: { action: 'REMOVE_CLAIM' } }).carried).toEqual([]);
+    const lowered = { action: 'SET_VERDICT', verdict: 'PROBABLE' } as const;
+    expect(issues(true, { claimKeys: ['C001'], fix: lowered }).carried).toEqual([]);
     expect(issues(true, { severity: 'MINOR', claimKeys: [], fix: {} }).carried).toEqual([]);
     expect(issues(true, { severity: 'MAJOR', claimKeys: ['C001'], fix: {} }).carried).toEqual([]);
+  });
+});
+
+describe('a critical remark that only marked its claims is not settled (KI-995)', () => {
+  /** The review of a good research with two facts, one of them false, at L0 (a person decides) or above it. */
+  const reviewed = (personReviews: boolean, severity: Issue['severity'], fix: Partial<Issue['fix']>) => {
+    const draft = draftOf([claim('C008', 'He was convicted of the theft'), claim('C015', 'The jury acquitted him')]);
+    const claimKeys = fix.action === 'REMOVE_CLAIM' ? ['C008', 'C015'] : ['C008'];
+    const issues = applyReview(draft, answer({ severity, claimKeys, fix }), personReviews);
+    const verdicts = draft.claims.map((c) => c.verdict);
+    return { issue: issues[0]!, verdicts, carried: openRemarks(draft, issues), claimKeys };
+  };
+  it.each<[string, Partial<Issue['fix']>, string]>([
+    ['the cautious fix', { action: 'SET_NEEDS_VERIFICATION', appliesTo: ['C008'] }, 'C008'],
+    [
+      'a removal that does not say which claim',
+      { action: 'REMOVE_CLAIM' },
+      'C008, C015; which of them to change was not said (remove)',
+    ],
+    [
+      'a removal of another claim than its own',
+      { action: 'SET_VERDICT', verdict: 'MYTH', appliesTo: ['C015'] },
+      'C008, C015; its fix (verdict MYTH) was for C015',
+    ],
+  ])('%s', (_name, fix, what) => {
+    const asked = reviewed(true, 'CRITICAL', fix);
+    expect(asked.verdicts).toEqual(['ESTABLISHED', 'ESTABLISHED']);
+    // At L0 it is a question to the owner. Above it the gate lets it pass, as before (quality.ts reads "Applied").
+    expect(asked.issue.resolution).toBe(`For you to decide; marked to be checked: ${what}`);
+    const above = reviewed(false, 'CRITICAL', fix);
+    expect(above.issue.resolution).toBe(`Applied: flagged for verification: ${what}`);
+    // The story's writer is told at both.
+    for (const { carried, claimKeys } of [asked, above]) {
+      expect(carried).toEqual([expect.objectContaining({ question: 'They contradict each other', claimKeys })]);
+    }
+    // One that is not critical is what it was: on its claim.
+    const major = reviewed(true, 'MAJOR', fix);
+    expect(major.issue.resolution).toBe(`Applied: flagged for verification: ${what}`);
+    expect(major.carried).toEqual([]);
   });
 });
 
