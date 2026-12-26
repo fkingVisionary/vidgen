@@ -49,7 +49,7 @@ import {
   type PromptStyle,
 } from './prompts.ts';
 import { objectOnly, placesIt } from './object-only.ts';
-import { ownFaceOf, type OwnFace } from './own-face.ts';
+import { largeKindIn, nounPhrase, ownFaceOf, type OwnFace } from './own-face.ts';
 import { askedOf, ownersNote, redrawSettled, requestCarried } from './asked.ts';
 import { samePlaceChecks } from './same-place.ts';
 import {
@@ -89,7 +89,7 @@ import {
   type RetryWords,
 } from './qa.ts';
 import { SilentCalls, answerAgain, isPassing, isSchemaMismatch } from '../stage/service-wait.ts';
-import { drawnAsOf } from '../stage/scale.ts';
+import { drawnAsOf, largeKindOf } from '../stage/scale.ts';
 import { tagOf, untagged } from '../stage/story-keys.ts';
 import { PRESENTER_NEVER_PAINTED, anchorIsStyleOnly, isPresenter, visualPolicy, withArticle } from '../visual-policy.ts';
 
@@ -1144,7 +1144,7 @@ export class CastLibrary {
           description: words,
           ownFace,
           notes,
-          words: styleOnly ? { thing: words.split(/[:,;.(]/)[0]!.trim(), ownFace: !!ownFace } : undefined,
+          words: styleOnly ? { thing: plainThing(spec.name, described), ownFace: !!ownFace } : undefined,
           model: imageModelOf(guide),
           ...roundOf(paint),
         }),
@@ -2043,22 +2043,94 @@ const namesNoun = (noun: string, description: string): boolean => {
   return new RegExp(`\\b${stem}(?:s|es)?\\b`, 'i').test(description);
 };
 
+/** Words for a measure or a holder: what they are of is the thing ("a pair of handcuffs", "a roll of duct tape"). */
+const MEASURES = new RegExp(
+  `^(?:${[
+    'pair|set|roll|reel|coil|stack|pile|heap|bundle|bunch|wad|stick|bar|block|brick|lump|piece|sheet|strip|slice',
+    'length|box|can|tin|bag|sack|case|crate|packet|pack|carton|bottle|jar|jug|cup|mug|glass|bowl|plate|tray|tub|tube',
+    'bucket|barrel|drum|canister|vial|basket|flock|herd|team|swarm|litter|couple|row|string|cluster|collection',
+    'bouquet|loaf|suit',
+  ].join('|')})(?:e?s)?$`,
+);
+/** Things that come by the number ("Locker 118"). Any other number is a model's, and its make alone misleads. */
+const NUMBERED = /^(?:box|locker|container|crate|case|bag|key|door|safe|vault|drawer|parcel|card|cabinet)$/;
+/** A picture, by its description's own noun. Who or what the picture is of is never drawn for its name's sake. */
+const PICTURE = new RegExp(
+  '\\bframed\\b|\\b(?:(?:picture|photo|painting|portrait|gilt) frames?|pictures?|paintings?|portraits?|photos?' +
+    '|photographs?|prints?|posters?|drawings?|sketch(?:es)?|engravings?|etchings?)$',
+);
+/** A person is no name for a thing ("Girl with a Pearl Earring"): they would be drawn. */
+const A_PERSON = /^(?:(?:wo)?m[ae]n|girls?|boys?|lad(?:y|ies)|child(?:ren)?|persons?|people)$/;
+/** Whether a name has this noun in small letters: then it is the thing's own word, and no make, ship or title. */
+const ownWord = (noun: string, name: string): boolean =>
+  new RegExp(`\\b${noun.replace(/[^a-z0-9]/g, '.')}\\b`).test(name);
+
+/**
+ * What a thing's name calls it: its own noun and what is said of it, never where it is, whose it is or a number. Null
+ * where the name says nothing that can be drawn: words that would be written on it, a person, or a make whose number
+ * is its other half ("Bell 206" is a helicopter, and "bell" is none). `noun`: the word that says what it is.
+ */
+function calledThing(name: string): { words: string; noun: string } | null {
+  if (/["“”]/.test(name) || NO_NAME.test(name)) return null;
+  const own = objectOnly(name).replace(/^.*['’]s?\s+/, '');
+  const head = castHead(own).filter((w) => !/\d/.test(w));
+  const noun = head.at(-1);
+  if (!noun || A_PERSON.test(noun)) return null;
+  const of = MEASURES.test(noun) ? /\bof\s+(?!(?:the|an?|his|her|their)\b)(.+)$/i.exec(own)?.[1] : undefined;
+  const what = of ? castHead(of).filter((w) => !/\d/.test(w)) : [];
+  if (what.length) return { words: `${head.join(' ')} of ${what.join(' ')}`, noun: what.at(-1)! };
+  const model = new RegExp(`\\b${noun.replace(/[^a-z0-9]/g, '.')}[\\s-]+(?:\\d{3,}|[a-z]+-?\\d|\\d+[a-z])`, 'i');
+  if (model.test(own) && !NUMBERED.test(noun) && !ownWord(noun, name)) return null;
+  return { words: head.join(' '), noun };
+}
+
+/**
+ * Whether a description says what the thing is, whatever its name: an animal, a picture, or a vehicle or a piece of
+ * furniture whose name may be only a name. "Bell 206", "The Sea Wolf" and "Black Hawk" are a make, a ship and a
+ * helicopter, and with "bell", "wolf" or "hawk" before "a helicopter in police colours" that would be drawn too. The
+ * thing's own word says more than its description ("the ambulance", "a white van with a red cross") and stays.
+ */
+function saysItself(name: string, noun: string, description: string): boolean {
+  if (PICTURE.test(nounPhrase(description))) return true;
+  // "Rex" is "a large guard dog" by its description alone; "The statue", "a large lion on a plinth", is not.
+  const [face, called] = [ownFaceOf(name, description), ownFaceOf(name)];
+  if (called ? !face : face && ownFaceOf(description) === face) return true;
+  return !!largeKindIn(description) && !largeKindOf(name) && !ownWord(noun, name);
+}
+
 /**
  * What a new story's thing is drawn from and checked against (KI-980): its description, led by what it is where the
  * description does not say so. A description that said only what a thing looks like ("a large canvas holdall", "white,
  * with a blue stripe") was painted as something else, and its check, told the same words, could not see it. For a make
- * or a model the plain word leads ("a helicopter", drawnAsOf). Of the name only its own noun and what is said of it
- * are used: never where the thing is, whose it is, a number, or words that would be written on it.
+ * or a model the plain word leads ("a helicopter", drawnAsOf), and for a measure what it is of ("pair of handcuffs").
  */
 export function propBrief(name: string, description: string): string {
   const as = drawnAsOf(name, description);
   if (as) return namesNoun(as, description) ? description : `${withArticle(as)}: ${description}`;
-  const lead = castHead(objectOnly(name).replace(/^.*['’]s?\s+/, '')).filter((w) => !/\d/.test(w));
-  const noun = lead.at(-1);
-  // "Rex", "a large dark guard dog": the description says what it is, and the name is only its own.
-  if (!noun || namesNoun(noun, description) || ownFaceOf(description)) return description;
-  if (/["“”]/.test(name) || NO_NAME.test(name)) return description;
-  return `${lead.join(' ')}: ${description}`;
+  const called = calledThing(name);
+  if (!called || namesNoun(called.noun, description)) return description;
+  return saysItself(name, called.noun, description) ? description : `${called.words}: ${description}`;
+}
+
+/** The phrase a description opens with, from its article to where what it has or where it is begins. */
+const OPENING = new RegExp(
+  '^(?:an?|the|one|two|three)\\s+[^\\s.;:(,][^\\s]*(?:[^.;:(]|\\.(?=\\d))*?' +
+    '(?=\\s*(?:$|[;:(]|\\.(?!\\d)|\\s(?:with|on|in|at|that|which|showing)\\b))',
+  'i',
+);
+
+/**
+ * What a prop is, in a few words with its own noun in them, for the one retry that corrects a wrong thing (KI-980):
+ * the plain word of a make, what its name calls it, else what its description opens with ("a folded sheet of cream
+ * paper"). Null where neither names it: the first words of a description are often looks alone, and "the one thing in
+ * the picture is heavy" ("heavy, old steel safe with a dial") corrected nothing.
+ */
+export function plainThing(name: string, description: string): string | null {
+  const as = drawnAsOf(name, description);
+  if (as) return withArticle(as);
+  const called = calledThing(name);
+  if (called && !saysItself(name, called.noun, description)) return `the ${called.words}`;
+  return OPENING.exec(description.trim())?.[0].replace(/[\s,]+$/, '') ?? null;
 }
 
 /**

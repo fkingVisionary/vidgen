@@ -543,7 +543,7 @@ export interface RetryWords {
   furniture?: string | null;
   /** How this channel's figures are built (STICK_BUILD), where its prompts say so. */
   build?: string | null;
-  /** What a prop is ("a helicopter"). */
+  /** What a prop is, by its own noun ("a helicopter"); none where nothing names it (plainThing). */
   thing?: string | null;
   /** The thing has a face or legs of its own (own-face.ts). */
   ownFace?: boolean;
@@ -573,7 +573,7 @@ const NAMES_MASK = /\b(?:masks?|balaclavas?)\b/i;
 const NAMES_OUTLINE = /\b(?:outlines?|unfinished|uncolou?red|melt\w*|smudg\w*|left white|(?:broken|open) lines?)\b/i;
 const NAMES_FACE = /\b(?:faces?|eyes?|mouths?|smil\w*|character)\b/i;
 
-/** A part of a figure, and how it is right: the first whose word is in a defect says it. */
+/** A part of a figure, and how it is right (partTold). */
 const PARTS: readonly [RegExp, string][] = [
   [/\bheads?\b/i, 'draw one head, whole, on one body'],
   [/\b(?:eyes?|pupils?|eyebrows?)\b/i, 'draw a simple face, its eyes alike and each with exactly one pupil'],
@@ -584,6 +584,18 @@ const PARTS: readonly [RegExp, string][] = [
   [/\b(?:legs?|foot|feet|knees?|shoes?)\b/i, 'draw exactly two legs, each whole and ending in one foot'],
   [/\b(?:mouths?|noses?|ears?|faces?)\b/i, 'draw one simple face, each part of it once'],
 ];
+
+/**
+ * How the part a defect is about is right: the one it calls extra or a third, else the first it names. "A third hand
+ * beside the head" is a hand too many, and was told "draw one head", its hand never spoken of.
+ */
+function partTold(d: string): string | null {
+  const first = (text: string) =>
+    PARTS.map(([re, todo]) => ({ at: text.search(re), todo }))
+      .filter((x) => x.at >= 0)
+      .sort((a, b) => a.at - b.at)[0]?.todo ?? null;
+  return first(d.slice(NAMES_EXTRA.exec(d)?.index ?? 0)) ?? first(d);
+}
 
 /** A drawing defect of a person as what to draw instead, or null where there is no better wording than its own. */
 function defectTold(d: string, w: RetryWords): string | null {
@@ -604,7 +616,7 @@ function defectTold(d: string, w: RetryWords): string | null {
     return 'draw what the person holds gripped in the hand, and what they wear touching the body';
   }
   if (NAMES_OUTLINE.test(d)) return 'draw every outline clean and closed, and colour every part in';
-  return PARTS.find(([re]) => re.test(d))?.[1] ?? null;
+  return partTold(d);
 }
 
 /**

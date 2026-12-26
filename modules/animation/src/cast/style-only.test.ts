@@ -42,7 +42,8 @@ import {
   type QaVerdict,
   type RetryWords,
 } from './qa.ts';
-import { characterBrief, poseBrief, promptStyleOf, propBrief, retryPrompt } from './service.ts';
+import { ownFaceOf } from './own-face.ts';
+import { characterBrief, plainThing, poseBrief, promptStyleOf, propBrief, retryPrompt } from './service.ts';
 
 /**
  * The anchor gives style, not content (2026-12-07). On a channel whose
@@ -271,6 +272,19 @@ describe("a new story's pose begins with what the person does, and says the way 
     ['leaning on a wall, arms crossed', 'leaning on a wall, arms crossed'],
     ['pushing a trolley', 'pushing a trolley'],
     ['body turned to the left', 'body turned to the right'],
+    ['peeking round the corner', 'peeking round the corner'],
+    ['giving a folder to a judge', 'giving a folder to a judge'],
+    ['showing a card to someone', 'showing a card to someone'],
+    ['showing him a card', 'showing him a card'],
+    // A pose nobody described is asked for in the words of its key.
+    [poseDescription('look-toward-door'), 'look toward door'],
+    [poseDescription('point-at-sacks'), 'point at sacks'],
+    [poseDescription('peek-round-corner'), 'peek round corner'],
+    [poseDescription('reach-for-key'), 'reach for key'],
+    [poseDescription('lean-on-wall'), 'lean on wall'],
+    [poseDescription('push-door'), 'push door'],
+    [poseDescription('hand-over-bag'), 'hand over bag'],
+    [poseDescription('look-left'), 'look right'],
     [poseDescription('point'), poseDescription('point')],
     [poseDescription('hand-over'), poseDescription('hand-over')],
   ])('%s: turned to the right', (asked, doing) => {
@@ -298,6 +312,22 @@ describe("a new story's pose begins with what the person does, and says the way 
     'running with a bag under the left arm',
     'raising the left hand',
     'both hands over his mouth',
+    // What is left over is no way to turn.
+    'holding up an empty sack with nothing left in it',
+    'turning out both pockets, nothing left',
+    'something left on the table',
+    'counting the last thing left',
+    'having left with the bag',
+    // In the words of a key, or with a look and a hand that do nothing beside the person.
+    poseDescription('look-back'),
+    poseDescription('look-around'),
+    poseDescription('look-over-shoulder'),
+    poseDescription('look-at-watch'),
+    poseDescription('hand-over-mouth'),
+    poseDescription('lean-back'),
+    'a look of horror over his face',
+    'peering around the room',
+    'giving a thumbs up',
   ])('%s: no way beside the person, so none is said and nothing is changed', (asked) => {
     expect(poseWords(asked)).toBe(asked);
   });
@@ -332,6 +362,23 @@ describe('only the phrases of light leave the words of a new story (KI-980)', ()
     ['a farmer, dusk', 'a farmer'],
     ['a moonlit rider', 'a rider'],
     ['at night', 'at night'],
+    // "Dark" and "light" are colours of clothes and hair, and a comma or an "and" goes on with those as well.
+    ['a stocky man in a dark, hooded jacket', 'a stocky man in a dark, hooded jacket'],
+    ['a man in a dark and worn overcoat', 'a man in a dark and worn overcoat'],
+    ['a robber in the dark, heavy coat', 'a robber in the dark, heavy coat'],
+    ['a man in the dark, two-piece suit', 'a man in the dark, two-piece suit'],
+    ['dressed in a dark, hooded jacket and black jeans', 'dressed in a dark, hooded jacket and black jeans'],
+    ['in a light, loose linen shirt and jeans', 'in a light, loose linen shirt and jeans'],
+    ['a woman in a light and airy dress', 'a woman in a light and airy dress'],
+    ['a face framed by dark, curly hair', 'a face framed by dark, curly hair'],
+    // Where something else plainly begins they are light.
+    ['a man in the dark, smiling', 'a man, smiling'],
+    ['a man in the dark, a torch in his hand', 'a man, a torch in his hand'],
+    ['a man in the dark with a torch', 'a man with a torch'],
+    ['a dancer in the evening light, tired and pale', 'a dancer, tired and pale'],
+    ['a guard after dark, tired and pale', 'a guard, tired and pale'],
+    ['a woman in the light of a lamp, tired and pale', 'a woman, tired and pale'],
+    ['a guard in the light of his torch', 'a guard'],
   ])('%s', (asked, kept) => expect(withoutLightPhrases(asked)).toBe(kept));
 
   it('a dark coat reaches the painter and the check of a new story; an older story is asked for as before', () => {
@@ -399,6 +446,9 @@ describe("a new story's place is seen from near (KI-980)", () => {
   });
 });
 
+/** What a painting is described as, whatever is on it: no person of its name is drawn (KI-981). */
+const FRAMED = 'a flat picture frame with a simple coloured landscape inside, no people in it';
+
 describe('a new story’s thing is asked for by what it is, and with the face it has (KI-980)', () => {
   it.each([
     ['The duffel bag', 'large, dark green canvas with two straps', 'duffel bag: large, dark green canvas with two straps'],
@@ -415,7 +465,70 @@ describe('a new story’s thing is asked for by what it is, and with the face it
     ['The number plate', 'a white metal strip', 'a white metal strip'],
     ['The "Wanted" sheet', 'a sheet with a drawn face', 'a sheet with a drawn face'],
     ['The evidence', 'a crowbar in a clear bag', 'a crowbar in a clear bag'],
+    // A measure or a holder says nothing alone: what it is of does.
+    ['A pair of handcuffs', 'steel, with a short chain', 'pair of handcuffs: steel, with a short chain'],
+    ['A pair of handcuffs', 'steel handcuffs with a short chain', 'steel handcuffs with a short chain'],
+    ['A pair of bolt cutters', 'long red handles', 'pair of bolt cutters: long red handles'],
+    ['A roll of duct tape', 'silver-grey, half used', 'roll of duct tape: silver-grey, half used'],
+    ['A set of keys', 'three brass pieces on a ring', 'set of keys: three brass pieces on a ring'],
+    ['The stick of dynamite', 'red, with a long fuse', 'stick of dynamite: red, with a long fuse'],
+    ['A flock of sheep', 'white and woolly', 'flock of sheep: white and woolly'],
+    ['A suit of armour', 'dented and grey', 'suit of armour: dented and grey'],
+    ['The bag of the thief', 'black canvas', 'bag: black canvas'],
+    // A make, a ship or a painting is only called so, and the description says what it is.
+    ['Bell 206', 'a helicopter in police colours', 'a helicopter in police colours'],
+    ['Bell 206', 'white with a blue stripe', 'white with a blue stripe'],
+    ['Black Hawk', 'a dark green military helicopter', 'a dark green military helicopter'],
+    ['The Sea Wolf', 'a small fishing boat', 'a small fishing boat'],
+    ['Golden Eagle', 'a heavy gold coin', 'a heavy gold coin'],
+    ['Woman with a Fan', FRAMED, FRAMED],
+    ['Portrait of a Woman', FRAMED, FRAMED],
+    ['Dove with Green Peas', FRAMED, FRAMED],
+    ['Girl with a Pearl Earring', 'small, in a gilt frame', 'small, in a gilt frame'],
+    // The thing's own word stays before a plainer one, a number of its own is only left out, and a statue is one.
+    ['The ambulance', 'a white van with a red cross', 'ambulance: a white van with a red cross'],
+    ['Locker 118', 'a grey metal door', 'locker: a grey metal door'],
+    ['The 9mm pistol', 'black and short', 'pistol: black and short'],
+    ['The bicycle', 'a rusty frame with two wheels', 'bicycle: a rusty frame with two wheels'],
+    ['The mug', 'white china with a picture of a cat', 'mug: white china with a picture of a cat'],
+    ['The statue', 'a large lion on a plinth', 'statue: a large lion on a plinth'],
+    ['The pigeon', 'a grey bird', 'pigeon: a grey bird'],
   ])('%s: %s', (name, description, asked) => expect(propBrief(name, description)).toBe(asked));
+
+  // The one retry of a wrong thing was told the first words of the description ("the one thing ... is heavy").
+  it.each([
+    ['The safe', 'heavy, old steel safe with a dial', 'the safe'],
+    ['The holdall', 'large, dark green canvas holdall with two straps', 'the holdall'],
+    ['The petrol can', 'old and rusty, a petrol can with a spout', 'the petrol can'],
+    ['A pair of handcuffs', 'steel, with a short chain', 'the pair of handcuffs'],
+    ['The abandoned Bell 206 JetRanger', 'white with a blue stripe', 'a helicopter'],
+    ['Bell 206', 'a helicopter in police colours', 'a helicopter'],
+    ['The flatbed', 'A 4.5 m long flatbed truck', 'the flatbed'],
+    ['Rex', 'a large, dark guard dog with a collar', 'a large, dark guard dog'],
+    ['Woman with a Fan', FRAMED, 'a flat picture frame'],
+    ['Landscape with Cows', FRAMED, 'a flat picture frame'],
+    ['The ransom letter', 'a folded sheet of cream paper', 'a folded sheet of cream paper'],
+    // Neither says what it is: the retry is told the check's own words.
+    ['The evidence', 'heavy, wrapped in plastic', null],
+    ['Bell 206', 'white with a blue stripe', null],
+  ])('%s, %s: the retry of a wrong thing is told "%s"', (name, description, thing) => {
+    expect(plainThing(name, description)).toBe(thing);
+    const { todo, rejected } = retryTold([WRONG_THING_REASON], 'prop', { thing: plainThing(name, description) });
+    expect(todo).toEqual(thing ? [`the one thing in the picture is ${thing}`] : []);
+    expect(rejected).toEqual(thing ? [] : [WRONG_THING_REASON]);
+  });
+
+  it.each([
+    ['Black Hawk', 'a dark green military helicopter'],
+    ['Dove with Green Peas', FRAMED],
+  ])('%s is asked for as the thing it is, and its check is told of no face', (name, description) => {
+    const ownFace = ownFaceOf(name, description);
+    const words = propBrief(name, description);
+    const { prompt } = propPrompt(style, words, { newStory: true, ownFace });
+    expect(prompt).toContain(`The object: ${description}. Just the object, it is not a character: no face`);
+    const asked = qaPrompt({ kind: 'prop', description: words, period: null, anchored: true, ownFace });
+    expect(asked).not.toMatch(/never a fault|hawk|dove/i);
+  });
 
   it('a thing is drawn as before but for its words; an animal and a statue keep their face, and are told so to the check', () => {
     const bag = propPrompt(style, 'duffel bag: dark green canvas', forNew).prompt;
@@ -485,6 +598,11 @@ describe('a retry is told how the picture is to be, not what came out wrong (KI-
     ['pose', 'drawing defect: a wrong number of fingers on the left hand', ARMS],
     ['pose', 'drawing defect: an extra hand floats beside the hip', ARMS],
     ['pose', 'drawing defect: a second head', 'draw one head, whole, on one body'],
+    // The part that is wrong is told, not the one it is beside.
+    ['pose', 'drawing defect: a third hand beside the head', ARMS],
+    ['pose', 'drawing defect: an extra hand behind the head', ARMS],
+    ['pose', 'drawing defect: beside the head floats a third hand', ARMS],
+    ['pose', 'drawing defect: a second head above the left arm', 'draw one head, whole, on one body'],
     ['pose', 'drawing defect: two pupils in the left eye', 'draw a simple face, its eyes alike and each with exactly one pupil'],
     ['pose', 'drawing defect: a third leg', 'draw exactly two legs, each whole and ending in one foot'],
     ['pose', 'drawing defect: sits on air with no chair', 'the chair is drawn whole'],

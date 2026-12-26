@@ -222,6 +222,13 @@ describe("Say What?: a new story's drawings are asked for in better words, and n
     expect(requests).toHaveLength(2);
   });
 
+  it('described by its looks first, it is named by its noun in the retry', async () => {
+    const { requests, cast } = await library([OTHER, FINE]);
+    const safe = { key: `safe-${TAG}`, name: 'The safe', description: 'heavy, old steel safe with a dial' };
+    expect((await cast.ensureProp(safe)).item.status).toBe('APPROVED');
+    expect(requests[1]!.prompt).toBe(`${requests[0]!.prompt}. This time: the one thing in the picture is the safe`);
+  });
+
   it('one whose next picture is the right thing has no mark; one nothing better came of keeps the picture whose only fault it was', async () => {
     const { ai, requests, cast } = await library([OTHER, FINE]);
     const right = await cast.ensureProp(JETRANGER);

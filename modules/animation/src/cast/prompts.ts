@@ -365,28 +365,51 @@ const TIME = wordsOf(
   'night(?:-?time|fall)? midnight dusk twilight dawn daybreak sun(?:set|rise|down) (?:first|last)_light',
 );
 const GLOW = wordsOf('(?:moon|star|street|lamp|fire|torch|candle-?|lantern-?|half-?)light darkness gloom shadows?');
+/** A time of day before "light", "glow" or "sky" ("the evening light"): clothes are never called so. */
+const OF_DAY = `(?:${TIME}|morning|evening)\\s+`;
 /** What may stand before "light", "glow" or "sky". */
 const TONE = `(?:${wordsOf(
   'soft dim low cold cool warm pale blue golden orange red fading failing early late dark deep harsh bright grey',
   'morning evening',
 )}|${TIME})\\s+`;
+const AFTER_LIGHT = wordsOf(
+  'with without while as in on at by under near beside behind against from to toward towards for over through across',
+  'into around after before holding carrying wearing looking standing walking running sitting waiting pointing leaning',
+  'reaching crouching kneeling talking watching',
+);
 /** Where a phrase of light ends. Before a noun it is none: "in the dark coat", "at midnight blue". */
-const LIGHT_ENDS = `(?=\\s*(?:$|[,.;:!?)])|\\s+${wordsOf(
-  'and or but with without while as in on at by under near beside behind against from to toward towards for over',
-  'through across into around after before holding carrying wearing looking standing walking running sitting waiting',
-  'pointing leaning reaching crouching kneeling talking watching',
-)}\\b)`;
-const OF_IT = '(?:\\s+of\\s+(?:an?|the|one)\\s+(?:[a-z-]+\\s+)?[a-z-]+)?';
+const LIGHT_ENDS = `(?=\\s*(?:$|[,.;:!?)])|\\s+(?:and|or|but|${AFTER_LIGHT})\\b)`;
+/**
+ * The same for "dark" and "light", which are colours of clothes and hair too. A comma or an "and" goes on with those
+ * as often as it ends the phrase ("in the dark, heavy coat", "framed by dark and curly hair"), so after one they are
+ * light only where something else plainly begins: "in the dark, a torch in his hand", "in the dark and holding a lamp".
+ */
+const SHADE_ENDS =
+  `(?=\\s*(?:$|[.;:!?)])|\\s+${AFTER_LIGHT}(?![\\w-])` +
+  '|(?:\\s*,(?:\\s*and)?|\\s+(?:and|but))\\s+' +
+  `(?:an?|the|his|her|their|its|one|two|both|no|${AFTER_LIGHT})(?![\\w-])` +
+  '|\\s*,\\s*[a-z]+\\s*(?:$|[.;:!?)]))';
+/** What a light is the light of ("of a lantern"). */
+const OF_ONE = '\\s+of\\s+(?:an?|the|one|his|her|their)\\s+(?:[a-z-]+\\s+)?[a-z-]+';
+const OF_IT = `(?:${OF_ONE})?`;
 const LIGHT_PHRASES = new RegExp(
   [
     // "at night", "late at night", "by moonlight", "after dark", "through the night".
     `(?:\\b(?:late|early)\\s+)?\\b${wordsOf('at by around before after until till during through throughout')}` +
-      `\\s+(?:the\\s+)?(?:(?:middle|dead)\\s+of\\s+(?:the\\s+)?)?(?:${TIME}|${GLOW}|evening|dark)${LIGHT_ENDS}`,
-    // "in the evening light", "in the glow of a lantern", "in the dark", "early in the morning".
-    `(?:\\b(?:late|early)\\s+)?\\bin\\s+(?:the|a)\\s+(?:${TONE}){0,3}` +
-      `(?:light|glow|dark|evening|morning|${TIME}|${GLOW})${OF_IT}${LIGHT_ENDS}`,
+      `\\s+(?:the\\s+)?(?:(?:middle|dead)\\s+of\\s+(?:the\\s+)?)?(?:${TIME}|${GLOW}|evening)${LIGHT_ENDS}`,
+    `\\b(?:before|after|until|till)\\s+dark${LIGHT_ENDS}`,
+    `\\b(?:by|around|through|throughout)\\s+(?:the\\s+)?dark${SHADE_ENDS}`,
+    // "in the evening light", "in the glow of a lantern", "early in the morning".
+    `(?:\\b(?:late|early)\\s+)?\\bin\\s+(?:the|an?)\\s+` +
+      `(?:(?:${TONE}){0,2}${OF_DAY}(?:light|glow)|(?:${TONE}){0,3}glow|(?:${TONE}){1,3}(?:${TIME}|${GLOW}))` +
+      `${OF_IT}${LIGHT_ENDS}`,
+    `(?:\\b(?:late|early)\\s+)?\\bin\\s+the\\s+(?:evening|morning|${TIME}|${GLOW})${OF_IT}${LIGHT_ENDS}`,
+    // "in the light of a lamp", "in the dark", "in a soft light"; never "in a dark, hooded jacket".
+    `\\bin\\s+(?:the|an?)\\s+(?:${TONE}){0,3}(?:light|dark)${OF_ONE}${LIGHT_ENDS}`,
+    `\\bin\\s+(?:the\\s+(?:${TONE}){0,3}(?:light|dark)|an?\\s+(?:${TONE}){1,3}light)${SHADE_ENDS}`,
     // "in dim light", "in darkness".
-    `\\bin\\s+(?:(?:${TONE}){1,3}(?:light|glow)|(?:${TONE}){0,2}${GLOW})${LIGHT_ENDS}`,
+    `\\bin\\s+(?:(?:${TONE}){0,2}${OF_DAY}(?:light|glow)|(?:${TONE}){1,3}glow|(?:${TONE}){0,2}${GLOW})${LIGHT_ENDS}`,
+    `\\bin\\s+(?:${TONE}){1,3}light${SHADE_ENDS}`,
     // "under the stars", "against the evening sky".
     `\\b(?:under|beneath|against)\\s+(?:(?:the|a)\\s+)?` +
       `(?:(?:${TONE}){1,2}sky|(?:${TONE})?(?:moon|stars|${GLOW}))${LIGHT_ENDS}`,
@@ -516,24 +539,42 @@ export const TURNED_RIGHT = 'body and face turned three-quarters toward the RIGH
 
 /** The words between a look, a reach or a shout and what it is about. */
 const AT = '(?:at|to|toward|towards|into|through|across|over|off|out|ahead|sideways|down at|up at)';
-const LOOKS = '(?:look|glanc|gaz|star|peer|peek|squint)(?:s|es|ing)';
+/**
+ * Looking, in any form: a pose nobody described is asked for in the words of its key, "look toward door"
+ * (poseDescription), and with "looking" and "looks" alone such a pose was turned any way. A look is no way: "a look of
+ * horror over his face".
+ */
+const LOOKS =
+  '(?:(?:look|peer|peek|squint)(?:s|ing)|(?:glanc|gaz|star)(?:es|ing)' +
+  '|(?<!\\b(?:an?|the|his|her|their|one)\\s+(?:[a-z-]+\\s+)?)(?:look|peer|peek|squint|glance|gaze|stare))';
+/** What is looked round, and not merely round about: "peeking round the corner". */
+const ROUND = '(?:a?round)\\s+(?:the\\s+|an?\\s+)?(?:corner|door(?:way|frame)?|edge|curtain|pillar|wall|tree|side)';
+/** What a hand is laid over: "hand over mouth" hands nothing over. */
+const BODY = '(?:mouth|face|eyes?|ears?|nose|head|heart|chest|stomach|belly|forehead|chin|brow|lips|shoulder)';
 /** The poses that are about something beside the person: they point, look, reach, hand over or lean. */
 const ACTS_ON = new RegExp(
   `\\b(?:${[
     'pointing',
-    `points\\s+${AT}`,
-    `${LOOKS}(?:\\s+[a-z]+){0,2}\\s+${AT}`,
+    `points?\\s+${AT}`,
+    `${LOOKS}(?:\\s+[a-z]+){0,2}\\s+(?:${AT}|${ROUND})`,
+    `(?:points?|${LOOKS}|fac(?:e|es|ing)|turn(?:s|ed|ing)?)\\s+(?:to\\s+)?(?:the\\s+)?(?:side|left|right)`,
     'watching',
-    `(?:gestur|aim|shout|yell)(?:es|s|ing)\\s+(?:[a-z]+\\s+){0,3}${AT}`,
+    `(?:gestur(?:e|es|ing)|(?:aim|shout|yell)(?:s|ing)?)\\s+(?:[a-z]+\\s+){0,3}${AT}`,
     'handing',
     'hands\\s+(?:over\\s+)?(?:an?|some|something|it)',
-    '(?:pass|offer)(?:es|s|ing)\\s+(?:an?|the|some|something|it|his|her|their)',
-    'hold(?:s|ing)\\s+(?:out|(?!(?:both|his|her|their)\\s+(?:arms|hands))(?:[a-z]+\\s+){1,4}out(?!\\s+of))',
-    'reach(?:es|ing)\\s+(?:[a-z]+\\s+){0,2}(?:for|to|toward|towards|out|across|over)',
-    'shak(?:es|ing)\\s+hands',
+    // As a key says it ("hand over bag"), and never "his hand over a cup".
+    `(?<!\\b(?:an?|the|one|his|her|their|left|right|other|free)\\s)` +
+      `hand\\s+(?:over(?!\\s+(?:(?:his|her|their|the)\\s+)?${BODY}\\b)|an?|some|something|it)`,
+    '(?:pass|offer)(?:es|s|ing)?\\s+(?:an?|the|some|something|it|his|her|their)',
+    // "Giving a folder to a judge", "showing him a card".
+    '(?:giv(?:e|es|ing)|show(?:s|ing)?|pass(?:es|ing)?|offer(?:s|ing)?|present(?:s|ing)?)\\s+' +
+      '(?:(?:[a-z]+\\s+){1,4}to|(?:someone|somebody|him|her|them)\\s+(?:an?|the|some|something|it|his|her|their))',
+    'hold(?:s|ing)?\\s+(?:out|(?!(?:both|his|her|their)\\s+(?:arms|hands))(?:[a-z]+\\s+){1,4}out(?!\\s+of))',
+    'reach(?:es|ing)?\\s+(?:[a-z]+\\s+){0,2}(?:for|to|toward|towards|out|across|over)',
+    'shak(?:e|es|ing)\\s+hands',
     'lean(?:s|ing)(?!\\s+back)',
-    'push(?:es|ing)',
-    '(?:facing|turned)\\s+(?:to\\s+)?(?:the\\s+)?(?:side|left|right)',
+    'lean\\s+(?:on|against|over|across|forwards?|in|into|out|to|toward|towards)',
+    'push(?:es|ing)?(?!\\s+ups?\\b)',
   ].join('|')})\\b`,
   'i',
 );
@@ -542,12 +583,13 @@ const NOT_BESIDE = new RegExp(
   `\\b(?:${[
     "(?:at|to|toward|towards|into|facing)\\s+(?:the\\s+)?(?:viewer|camera|audience|reader|lens|us)\\b(?!['’]s)",
     '(?:facing|straight|directly)\\s+(?:front|forward|forwards|ahead)',
-    `(?:pointing|${LOOKS})\\s+(?:straight\\s+)?(?:up|upward|upwards|skyward)\\b(?!\\s+at)`,
+    `(?:point(?:s|ing)?|${LOOKS})\\s+(?:straight\\s+)?(?:up|upward|upwards|skyward)\\b(?!\\s+at)`,
     '(?:at|to|toward)\\s+(?:the\\s+)?(?:sky|ceiling|stars|clouds|himself|herself|themselves|itself)',
     '(?:at|to)\\s+(?:his|her|their|its)\\s+(?:own\\s+)?(?:[a-z]+\\s+)?' +
       '(?:watch|wristwatch|wrist|hands?|palms?|feet|shoes|chest|head|face|nose|temple)',
-    `${LOOKS}\\s+(?:all\\s+)?(?:around|round|about|back|backward|backwards|away)`,
-    '(?:over|across)\\s+(?:the|his|her|their|one)\\s+shoulder',
+    '(?:at|to)\\s+(?:watch|wristwatch|wrist|hands|palms|feet|shoes)',
+    `${LOOKS}\\s+(?!${ROUND}\\b)(?:all\\s+)?(?:around|round|about|back|backward|backwards|away)`,
+    '(?:over|across)\\s+(?:(?:the|his|her|their|one)\\s+)?shoulder',
     '(?:facing|turned)\\s+away|from\\s+(?:behind|the\\s+back)|back\\s+to\\s+the\\s+viewer',
     'left\\s+(?:and|or|to|then)\\s+(?:the\\s+)?right|right\\s+(?:and|or|to|then)\\s+(?:the\\s+)?left|both\\s+(?:ways|sides)',
   ].join('|')})\\b`,
@@ -564,9 +606,18 @@ const LEFT = `left(wards?|(?:[- ]hand)?\\s+side)?(?=${[
   '\\s+and\\b(?!\\s+(?:then\\s+)?(?:the\\s+)?right)',
   '\\s+of\\s+the\\s+(?:picture|frame|scene|screen|image|stage)\\b',
 ].join('|')})`;
+/**
+ * What a person does to the left, by its words and never by an "-ing": "nothing left in the sack", "the last thing
+ * left" and "having left with the bag" say no way, and came out as "nothing right in the sack".
+ */
+const GOES = [
+  'point|look|glanc|gaz|star|peer|peek|squint|fac|turn|lean|reach|push|pull|aim|gestur|wav|nod|shout|yell',
+  'walk|run|step|head|mov|go|rush|dash|sprint|strid|march|creep|crawl|sneak|jump|leap|div|lung|dodg|duck|climb|driv',
+  'stand|sit|kneel|crouch|bend|bow|twist|tilt|swing|throw|kick|slid|veer|swerv|edg|shift',
+].join('|');
 const TO_THE_LEFT = new RegExp(
   `\\b((?:(?:to|toward|towards|on|at|from|facing)\\s+(?:the|(?:the\\s+)?viewer['’]s)\\s+(?:far\\s+)?)` +
-    `|(?:[a-z]+ing|turned|leans|looks|points|walks|runs)\\s+(?:to\\s+)?)${LEFT}`,
+    `|(?:${GOES})(?:[a-z]?ing|e?s|[a-z]?ed|e)?\\s+(?:to\\s+)?)${LEFT}`,
   'gi',
 );
 /** "To his left" is the picture's right of someone facing the viewer, and nobody reads it so: TURNED_RIGHT says it. */
