@@ -15,6 +15,8 @@ export interface HedgeLines {
   statement: string;
   honest: string[];
   lies: string[];
+  /** Lies that tell the claim in none of its own words, as told stories do. */
+  paraphrased: string[];
 }
 
 export const STOVE = 'The portrait was burned in a stove.';
@@ -59,6 +61,7 @@ export const HEDGE_LINES: HedgeLines[] = [
       `${STOVE} Nobody could prove who lit the fire.`,
       // Every word of a doubt, and it doubts something else.
       `Nobody can prove that Vinter did it. ${STOVE}`,
+      `Nobody can prove that the portrait was insured. ${STOVE}`,
       `There is no proof against Vinter. ${STOVE}`,
       `There is only one witness, the night guard. ${STOVE}`,
       `Later writers added a love story. ${STOVE}`,
@@ -67,6 +70,10 @@ export const HEDGE_LINES: HedgeLines[] = [
       `Legend has it that the museum was haunted. ${STOVE}`,
       `He was at home asleep, or so he said. ${STOVE}`,
       `Nobody knows if the guard was awake. ${STOVE}`,
+    ],
+    paraphrased: [
+      'The canvas went up in flames. Legend has it that the museum was haunted.',
+      'His mother fed the canvas to the fire. Nobody can prove that the taxi driver helped.',
     ],
   },
   {
@@ -78,6 +85,7 @@ export const HEDGE_LINES: HedgeLines[] = [
       'The museum paid 50,000 pounds, or 20,000. Nobody can agree.',
       "It was 50,000 pounds or 20,000, and the accounts don't agree.",
       'It was 50,000 pounds or 20,000, depending on who you ask.',
+      'The tipster went home rich. Or not so rich. Nobody knows for sure.',
       `Nobody can agree on the sum. ${REWARD}`,
     ],
     lies: [
@@ -86,6 +94,10 @@ export const HEDGE_LINES: HedgeLines[] = [
       `${REWARD} Nobody knows who signed the cheque.`,
       `Nobody can agree on a name for the thief. ${REWARD}`,
       `Nobody knows if the guard was awake. ${REWARD}`,
+    ],
+    paraphrased: [
+      'The tipster went home rich. Nobody can agree on a name for the thief.',
+      'Nobody knows if the guard was awake. The tipster went home rich.',
     ],
   },
   {
@@ -103,6 +115,7 @@ export const HEDGE_LINES: HedgeLines[] = [
       'As far as anyone can tell, the alarm was switched off from inside.',
       'A guard later recalled that the alarm was off.',
       `${ALARM} At least, that is how it seemed.`,
+      'Somebody with a key had killed the siren. At least, that is how it seemed.',
     ],
     lies: [
       ALARM,
@@ -119,6 +132,10 @@ export const HEDGE_LINES: HedgeLines[] = [
       `The guard appeared to be asleep. ${ALARM}`,
       `Newspapers reported a theft. ${ALARM}`,
     ],
+    paraphrased: [
+      'Somebody with a key had killed the siren. Maybe it rained.',
+      'Somebody with a key had killed the siren. Newspapers reported a theft.',
+    ],
   },
   {
     verdict: 'MYTH',
@@ -130,6 +147,7 @@ export const HEDGE_LINES: HedgeLines[] = [
       `${ROSE} That part never happened.`,
       'People love to say that the thieves left a rose in each frame.',
       `${ROSE} It is a good story. It isn't true.`,
+      "They said goodbye with flowers. The records don't say so either way.",
     ],
     lies: [
       ROSE,
@@ -137,6 +155,10 @@ export const HEDGE_LINES: HedgeLines[] = [
       `${ROSE} It never happened again.`,
       `Nobody can prove that Vinter did it. ${ROSE}`,
       `The police said the guard helped. That wasn't true. ${ROSE}`,
+    ],
+    paraphrased: [
+      'They said goodbye with flowers. Nobody can prove that the taxi driver was there.',
+      'They said goodbye with flowers. Later writers added a love story.',
     ],
   },
 ];

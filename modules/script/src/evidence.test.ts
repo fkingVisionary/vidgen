@@ -53,14 +53,23 @@ describe('a doubt is told of the claim it is about (KI-997)', () => {
     // It shares a word with the claim; one that another cited claim has too does not tell which is doubted.
     ['Nobody can prove that Brekke was drunk.', 'G2', true],
     ['Nobody can prove that Brekke lied. Brekke was drunk on duty.', 'G2', false],
+    // One shared word is not enough beside a sentence that tells the claim, unless the doubt says nothing else.
+    ['Nobody can prove that a rose is a clue. The thieves left a rose in each empty frame.', 'G4', false],
+    ['Nobody can prove the rose. The thieves left a rose in each empty frame.', 'G4', true],
+    ['Every wall got its rose. Nobody can prove that thieves love flowers.', 'G4', true],
     // It says nothing but the doubt, after the claim, or first of all.
     ['Brekke was drunk on duty. Nobody can prove it.', 'G2', true],
     ['Nobody can prove it. Brekke was drunk on duty.', 'G2', true],
     ['Brekke found the frames. Nobody can prove it. Brekke was drunk on duty.', 'G2', false],
-    // The claim's own words of doubt; no sentence that tells the claim in its words; a doubt that always counted.
+    // The claim's own words of doubt; a doubt that always counted.
     ['The birds seemed to have officers. Each flock had a leader that kept watch.', 'G3', true],
-    ['Every gang has its flower. Nobody can prove a thing about theirs.', 'G4', true],
     ['The museum was said to be haunted. Legend says so. The thieves left a rose in each frame.', 'G4', true],
+    // No sentence tells the claim in its words: only a doubt that says nothing else is taken for one about it.
+    ['Every gang has its flower. Nobody can prove a thing about theirs.', 'G4', true],
+    ['Every gang has its flower. The police shrug. Nobody can prove a word of it.', 'G4', true],
+    ['Every gang has its flower. Nobody can prove that the driver helped.', 'G4', false],
+    ['Nobody can prove that the driver helped. Every gang has its flower.', 'G4', false],
+    ['Nobody can prove that they said it with flowers.', 'G4', true],
     // Nothing to doubt.
     ['Brekke found the empty frames.', 'G1', true],
     ['Brekke was drunk on duty.', 'G9', true],
