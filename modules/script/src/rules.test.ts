@@ -380,6 +380,26 @@ describe("the channel's fiction policy (narrative.fictionDevices)", () => {
     expect(at('You might think the buyers were mad. They were not.')).not.toContain('INVENTED_INTERIORITY');
   });
 
+  it('KI-996: a rank is no part of a name, and still says whose thought it is: "the judge" is Judge Proefman', () => {
+    const cast = new Map([...forbidden.cast].filter(([, c]) => !c.fictional));
+    const person = [...cast.values()].find((c) => c.member.kind === 'REAL_PERSON')!;
+    const named = (name: string) => {
+      const member = { ...person.member, id: 'R7', name, claimKeys: ['C008'] };
+      return { ...forbidden, cast: new Map([...cast, ['R7', { member, fictional: false, tokens: castTokens(member) }]]) };
+    };
+    const at = (text: string, name: string) => found(withBlock(1, 2, { text, infoClass: 'DOCUMENTED', beatIds: ['1.2'], claimKeys: ['C001'] }), named(name)).map((f) => f.kind);
+    const lies = [
+      ['The judge believes none of it.', 'Judge Cornelis Proefman'],
+      ['The detective hopes nobody asks.', 'Detective Inspector Cornelis Proefman'],
+      ['The colonel fears the worst.', 'Colonel Proefman'],
+      ['Proefman believes none of it.', 'Judge Cornelis Proefman'],
+    ] as const;
+    for (const [text, name] of lies) expect(at(text, name), text).toEqual(expect.arrayContaining(['INVENTED_INTERIORITY', 'PERSON_WITHOUT_EVIDENCE']));
+    // Nobody is called by "Miss" alone, and a person without the rank is not the judge.
+    expect(at('They miss the last boat.', 'Miss Proefman')).not.toContain('PERSON_WITHOUT_EVIDENCE');
+    expect(at('The judge believes none of it.', 'Cornelis Proefman')).not.toContain('INVENTED_INTERIORITY');
+  });
+
   it('forbidden: the channel’s own ways of putting a thought on the record, or saying nobody knows it, do not block; a body’s state is not a thought', () => {
     const at = (text: string) => found(withBlock(1, 2, { text, infoClass: 'DOCUMENTED', beatIds: ['1.2'], claimKeys: ['C004'] }), forbidden).map((f) => f.kind);
     // A source as the subject of the sentence.

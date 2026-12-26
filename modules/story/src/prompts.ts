@@ -1,7 +1,7 @@
 import { CONTENT_LIMITS, FICTIONAL_CAST_LIMITS, HISTORY_ECONOMICS_PROFILE, NARRATIVE_MODES, STORY_LIMITS, type FictionDevicePolicy, type RuntimeTarget } from '@docengine/core';
 
 /** Bump when a prompt changes meaningfully (recorded in pack/architecture stats; invalidates saved progress). */
-export const PROMPT_VERSION = 'story-2.2-2026-12-26.1';
+export const PROMPT_VERSION = 'story-2.2-2026-12-26.2';
 
 /**
  * What a channel that forbids fiction devices adds to PROMPT_VERSION: its prompts carry NO_FICTION_IN_THE_STORY. Bump
@@ -168,26 +168,40 @@ FIELDS:
 export const PARTS_OF_ONE_STORY =
   'They are the parts of ONE story, and a few of them are joined into one short film: together they must cover how it began, the turning point and how it ended.';
 
-/** The most a prompt repeats of what was approved: it is a reminder of the point, not a source. */
+/** About the most a prompt repeats of what was approved: it is a reminder of the point, not a source. */
 const APPROVED_CHARS = 800;
 
+/** The start of a text, cut at a word; nothing where the room would leave only a scrap of it. */
+function startOf(text: string, room: number): string {
+  if (text.length <= room) return text;
+  return room < 80 ? '' : `${text.slice(0, room - 2).replace(/\s+\S*$/, '')} …`;
+}
+
 /**
- * What the owner approved this story for, for the steps that find, judge and plan it (KI-996): the hook, the angle and
- * the cautions of its pitch, which only the research was told. It is no evidence: names and figures in it are checked
- * against the dossier like any other. Nothing for a project that is no story of an episode.
+ * What the owner approved this story for, for the steps that find, judge and plan it (KI-996): the hook, the cautions
+ * and the angle of its pitch, which only the research was told. The pitch keeps them as labelled lines (researchBrief
+ * in modules/judge/src/episodes/story-project.ts); its event and its evidence notes are for the research and are left
+ * out. A caution is never cut, and it may be the last line of a long pitch, so what must be shortened is the angle. It
+ * is no evidence: names and figures in it are checked against the dossier like any other. Nothing for a project that is
+ * no story of an episode.
  */
 export function approvedLines(project: { kind: string; description: string | null; metadata: unknown }): string[] {
   if (project.kind !== 'EPISODE_STORY') return [];
   const brief = (project.metadata as { researchBrief?: unknown } | null)?.researchBrief;
   const notes = Array.isArray(brief) ? brief.filter((x): x is string => typeof x === 'string') : [];
-  const lines = [...(project.description?.trim() ? [`Hook: ${project.description.trim()}`] : []), ...notes.map((n) => n.trim()).filter(Boolean)];
-  if (lines.length === 0) return [];
-  const text = lines.map((l) => `- ${l.replace(/\s+/g, ' ')}`).join('\n');
+  const hook = project.description?.trim();
+  const lines = [...(hook ? [`Hook: ${hook}`] : []), ...notes]
+    .map((l) => l.replace(/\s+/g, ' ').trim())
+    .filter((l) => l && !/^(?:Event|Evidence):/.test(l));
+  const isAngle = (l: string) => l.startsWith('Angle:');
+  const whole = lines.filter((l) => !isAngle(l)).map((l) => `- ${l}`).join('\n');
+  const angle = startOf(lines.filter(isAngle).map((l) => `- ${l}`).join('\n'), APPROVED_CHARS - whole.length - 1);
+  if (!whole && !angle) return [];
   return [
     '',
     '# What was approved',
     'What this story is for, and what to be careful about. It is not evidence: cite nothing from it, and where the dossier contradicts it the dossier wins.',
-    text.length > APPROVED_CHARS ? `${text.slice(0, APPROVED_CHARS).replace(/\s+\S*$/, '')} …` : text,
+    [whole, angle].filter(Boolean).join('\n'),
   ];
 }
 

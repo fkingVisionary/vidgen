@@ -147,10 +147,24 @@ describe('what the owner approved reaches the planner (KI-996)', () => {
     for (const p of [{ ...story, kind: 'STANDARD' }, { ...story, description: null, metadata: null }, { ...story, description: ' ', metadata: { researchBrief: 'x' } }]) expect(approvedLines(p)).toEqual([]);
   });
 
-  it('a long one is cut at a word', () => {
-    const text = approvedLines({ ...story, metadata: { researchBrief: ['caution '.repeat(300)] } }).at(-1)!;
-    expect(text.length).toBeLessThanOrEqual(802);
-    expect(text).toMatch(/caution …$/);
+  it('of a pitch as long as real ones are, the cautions arrive whole; its event and evidence notes are left out', () => {
+    // The lines the pitch keeps (researchBrief in modules/judge/src/episodes/story-project.ts), at the lengths of the pilot's pitches.
+    const words = (n: number) => 'word '.repeat(n / 5).trim();
+    const cautions = ['Caution (real people): LIVING men were convicted, and one of them was cleared: say only what the court found.', 'Caution (contested history): the blame is DISPUTED, and the museum and the police each tell it their own way.'];
+    const brief = (angle: number) => ['Event: A museum theft, 2010', `Angle: ${words(angle)}`, `Evidence: ${words(430)}`, ...cautions];
+    const text = (angle: number) => approvedLines({ ...story, description: words(170), metadata: { researchBrief: brief(angle) } }).at(-1)!;
+    expect(text(250)).toBe([`- Hook: ${words(170)}`, ...cautions.map((c) => `- ${c}`), `- Angle: ${words(250)}`].join('\n'));
+    expect(text(250)).not.toMatch(/Event:|Evidence:/);
+    // Too long: the angle is cut, at a word.
+    for (const long of [text(600), text(5000)]) {
+      expect(long.length).toBeLessThanOrEqual(800);
+      for (const c of cautions) expect(long).toContain(`- ${c}\n`);
+      expect(long).toMatch(/word …$/);
+    }
+    // However long the cautions are, none is cut: the angle gives way.
+    const many = approvedLines({ ...story, metadata: { researchBrief: ['Angle: the clerk who stayed', ...cautions.map((c) => c.repeat(4))] } }).at(-1)!;
+    for (const c of cautions) expect(many).toContain(c.repeat(4));
+    expect(many).not.toContain('Angle:');
   });
 });
 

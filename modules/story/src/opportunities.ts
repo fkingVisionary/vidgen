@@ -139,7 +139,9 @@ export function buildOpportunities(
       remove(`names ${outsidePeopleNamed.join(', ')}, who is not in the selected units' evidence`);
       continue;
     }
-    const unknownNames = [...new Set([...unknownNamesInTitle(title, told, known), ...unknownProperNouns(told.join('\n'), known)])];
+    // Viewers read the title of a Short, so a doubtful name goes too.
+    const { names, doubtful } = unknownNamesInTitle(title, told, known);
+    const unknownNames = [...new Set([...names, ...doubtful, ...unknownProperNouns(told.join('\n'), known)])];
     if (unknownNames.length) {
       remove(`names ${unknownNames.join(', ')}, which neither the evidence nor the declared cast knows`);
       continue;

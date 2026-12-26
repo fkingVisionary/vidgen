@@ -85,6 +85,17 @@ describe('alternative angles', () => {
     ]);
   });
 
+  it('KI-996: a title whose capital may name nobody is kept with a warning; one the angle uses as a name is removed', () => {
+    const [a, b] = proposed() as [Angle, Angle];
+    const titled = (title: string, logline = a.logline) => run([{ ...a, title, logline }, b]);
+    for (const [title, word] of [['Murder in Lisbon', 'Lisbon'], ['Missing Pieces', 'Pieces']] as const) {
+      expect(titled(title).removed, title).toEqual([]);
+      expect(titled(title).angles[0]!.warnings, title).toContain(`writes ${word} in a title: if it is a name, the evidence does not know it`);
+    }
+    expect(titled('The Verdict').angles[0]!.warnings.filter((w) => w.startsWith('writes'))).toEqual([]);
+    expect(titled('Meeting Fakerson', 'The buyers meet Fakerson in the tavern (test).').removed[0]!.reason).toMatch(/^names Fakerson,/);
+  });
+
   it('may use a unit the editor approved but did not select, flags HIGH-priority units left out, and labels the opening honestly', () => {
     const [a, b] = proposed() as [Angle, Angle];
     const r = run([

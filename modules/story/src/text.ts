@@ -47,17 +47,26 @@ const PLACE_ENDS = new Set(
   ).split(' '),
 );
 
-/** A name without the ranks and offices before it. */
-function withoutLeadingTitles(name: string): string {
+/** A name in two parts: the ranks and offices before it, and the rest. */
+function splitTitles(name: string): { titles: string[]; bare: string } {
   const words = name.trim().split(/\s+/);
   const word = (i: number) => wordTokens(words[i] ?? '')[0] ?? '';
-  if (PLACE_ENDS.has(word(words.length - 1))) return name;
+  if (PLACE_ENDS.has(word(words.length - 1))) return { titles: [], bare: name };
   const isTitle = (i: number) => LEADING_TITLES.has(normalize(words[i]!).replace(/\.$/, ''));
   const isName = (i: number) => /^\p{Lu}/u.test(words[i]!) || SURNAME_PARTICLES.has(word(i));
   let from = 0;
   while (from < words.length - 1 && isTitle(from) && isName(from + 1)) from++;
-  return words.slice(from).join(' ');
+  return { titles: words.slice(0, from).map((_, i) => word(i)), bare: words.slice(from).join(' ') };
 }
+
+/** Titles nobody is called by alone: "They miss the train" does not speak of Miss Dunn. */
+const NEVER_ALONE = new Set(['miss', 'ms', 'saint']);
+
+/**
+ * The ranks and offices before a name that a telling may call the person by alone: "the judge" is Judge Proefman. They
+ * are no part of the name nameTokens gives, so a check of what is said about somebody asks for them here (KI-996).
+ */
+export const titleWords = (name: string): string[] => splitTitles(name).titles.filter((t) => !NEVER_ALONE.has(t));
 
 /**
  * Tokens that identify a person: no particles, titles or initials. A name that has nothing else ("Li Bo", "General Wu")
@@ -65,7 +74,7 @@ function withoutLeadingTitles(name: string): string {
  * from there only, and nameGrounded and mentionsName look for them as a name is written, not as loose words.
  */
 export function nameTokens(name: string): string[] {
-  const bare = withoutLeadingTitles(name);
+  const { bare } = splitTitles(name);
   const identifies = (t: string) => t.length >= 3 && !NAME_PARTICLES.has(t) && !NAME_TITLES.has(t) && !/^\d+$/.test(t);
   const tokens = wordTokens(bare).filter(identifies);
   if (tokens.length > 0) return tokens;
@@ -512,16 +521,24 @@ export function figureSupport(f: StatedFigure, evidence: FigureEvidence): 0 | 1 
 
 // ── References ───────────────────────────────────────────────────────────────
 
-/** The number of a reference ("C012", "c12", "M04 — The title"), as its letter and its digits; null when it is none. */
+/** A second number after a reference ("/013", "-13", " and 13"), with no word after it as a title has ("— 14 days"). */
+const SECOND_NUMBER =
+  /^(?:\s*(?:[/,;&+‐-―-]|(?:AND|OR|TO)\b))+\s*\d{1,3}(?=\s*(?:$|,(?!\d{3})|[/;&+().‐-―-]|(?:AND|OR|TO)\b))/;
+
+/**
+ * The number of a reference ("C012", "c12", "M04 — The title"), as its letter and its digits; null when it is none, or
+ * when it names a second one, with its letter ("C012, C014") or without ("C012/013").
+ */
 function refNumber(ref: string): string | null {
-  const m = /^([A-Z])0*(\d+)\b(?!.*\b[A-Z]\d)/.exec(ref.trim().toUpperCase());
-  return m ? `${m[1]}${m[2]}` : null;
+  const text = ref.trim().toUpperCase();
+  const m = /^([A-Z])0*(\d+)\b(?!.*\b[A-Z]\d)/.exec(text);
+  return m && !SECOND_NUMBER.test(text.slice(m[0].length)) ? `${m[1]}${m[2]}` : null;
 }
 
 /**
  * KI-996: the known reference a model meant by `given`: itself, else the only one with the same letter and number
  * whatever its zeros and case ("C12", "c012" and "C012 (PROBABLE)" are C012), else the only one of that exact title or
- * name. Null when none or several fit, or when it names more than one ("C012, C014"): nothing is guessed.
+ * name. Null when none or several fit, or when it names more than one ("C012, C014", "C012-13"): nothing is guessed.
  */
 export function matchRef(given: string, known: readonly { ref: string; title?: string }[]): string | null {
   const asked = given.trim();
@@ -649,12 +666,25 @@ const NAMING_CUES = new Set(['named', 'called']);
 /** Words Title Case leaves in small letters. */
 const TITLE_SMALL_WORDS = new Set('a an the and or but nor of in on at to for from by with as into onto over than via vs'.split(' '));
 
-/** Is it in Title Case ("Two Blinking Boxes")? Its words after the first have a capital, all but the small ones. */
-function isTitleCase(words: readonly string[]): boolean {
+/** First words after which a single word is a thing or a verb, no name ("The Skylight", "He Knew"). */
+const TITLE_OPENERS = new Set([
+  ...'a an the this that these those no every another his her its our their my your'.split(' '),
+  ...'he she it we they who nobody'.split(' '),
+  ...UNIT_WORDS.keys(),
+]);
+
+/**
+ * How a title is written. In Title Case ("Two Blinking Boxes") its words after the first have a capital, all but the
+ * small ones. One capital alone does not show it: "Murder in Lisbon" and "Missing Pieces" look the same, so that is
+ * EITHER, unless it is a word the story writes small or it stands after an opener.
+ */
+function titleStyle(words: readonly string[], ordinary: ReadonlySet<string>): 'TITLE' | 'SENTENCE' | 'EITHER' {
   const isCapital = (w: string) => /^\p{Lu}/u.test(w);
   const rest = words.slice(1).filter((w) => isCapital(w) || !TITLE_SMALL_WORDS.has(w));
-  const capitals = rest.filter(isCapital).length;
-  return capitals > 0 && (rest.length - capitals) * 3 <= capitals;
+  const capitals = rest.filter(isCapital);
+  if (capitals.length === 0 || (rest.length - capitals.length) * 3 > capitals.length) return 'SENTENCE';
+  if (capitals.length > 1 || ordinary.has(capitals[0]!.toLowerCase())) return 'TITLE';
+  return words.length === 2 && TITLE_OPENERS.has(words[0]!.toLowerCase()) ? 'TITLE' : 'EITHER';
 }
 
 /** Words in -s after a noun that are no verb ("Boxes across the floor"). */
@@ -662,7 +692,8 @@ const NOT_VERBS = new Set('as this its his us across always perhaps sometimes be
 
 /**
  * First words of sentences that do something alone ("Fakerson opens the door"): a thing would have an article ("The
- * box opens"), and several things a verb without -s.
+ * box opens"), and several things a verb without -s. What cannot be counted needs neither ("Silence falls"), so this
+ * makes a name possible and never sure.
  */
 function lonelySubjects(text: string): string[] {
   return sentences(text).flatMap((s) => {
@@ -671,30 +702,37 @@ function lonelySubjects(text: string): string[] {
   });
 }
 
+/** Words a text writes in small letters: they are ordinary words, whatever a heading does with them. */
+export const smallWords = (text: string): Set<string> => new Set(rawWords(text).filter((w) => /^\p{Ll}/u.test(w)));
+
 /**
- * Proper nouns in a title that the evidence does not know (KI-996). In Title Case a capital says nothing: a word
- * counts only where the other texts write it as an unknown name too, or where it acts like a person, in the title
- * ("Fakerson Robs the Bank") or in another text ("Fakerson opens the door"), and no other text has it as an ordinary
- * word. Any other title is read like any other text.
+ * Proper nouns in a title that the evidence does not know (KI-996). In Title Case a capital says nothing: a word is one
+ * of `names` only where the other texts write it as an unknown name too, or where the title makes a person of it
+ * ("Fakerson Robs the Bank", "A Clerk Called Burgess"). It is `doubtful` where it only opens a sentence of the other
+ * texts and does something alone ("Fakerson opens the door" is a person, "Silence falls over the inn" is not), or where
+ * nothing tells whether the title is in Title Case. Any other title is read like any other text.
  */
 export function unknownNamesInTitle(
   title: string,
   otherTexts: readonly string[],
   known: { has(word: string): boolean },
-): string[] {
+): { names: string[]; doubtful: string[] } {
   const found = unknownProperNouns(title, known);
   const words = rawWords(title);
-  if (found.length === 0 || !isTitleCase(words)) return found;
   const others = otherTexts.join('\n');
+  const ordinary = smallWords(others);
+  const style = titleStyle(words, ordinary);
+  if (found.length === 0 || style === 'SENTENCE') return { names: found, doubtful: [] };
   const named = new Set(unknownProperNouns(others, known));
-  const ordinary = new Set(rawWords(others).filter((w) => /^\p{Ll}/u.test(w)));
   const acting = new Set(lonelySubjects(others));
   const isPerson = (w: string) => {
     const i = words.indexOf(w);
-    const acts = acting.has(w) || PERSON_VERBS.has(words[i + 1]?.toLowerCase() ?? '');
+    const acts = PERSON_VERBS.has(words[i + 1]?.toLowerCase() ?? '');
     return (acts && !ordinary.has(w.toLowerCase())) || NAMING_CUES.has(words[i - 1]?.toLowerCase() ?? '');
   };
-  return found.filter((w) => named.has(w) || isPerson(w));
+  const names = found.filter((w) => named.has(w) || isPerson(w));
+  const isDoubtful = (w: string) => style === 'EITHER' || (acting.has(w) && !ordinary.has(w.toLowerCase()));
+  return { names, doubtful: found.filter((w) => !names.includes(w) && isDoubtful(w)) };
 }
 
 /** Interaction verbs (base and third-person forms): speaking to, touching, trading with. */

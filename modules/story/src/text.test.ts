@@ -14,6 +14,7 @@ import {
   statedFigures,
   statesPeriod,
   titleSimilarity,
+  titleWords,
   unknownNamesInTitle,
   unknownProperNouns,
   withinOneEdit,
@@ -229,6 +230,19 @@ describe('names', () => {
     expect(nameTokens('Detective')).toEqual(['detective']);
   });
 
+  it('KI-996: the ranks a telling may call somebody by alone are kept apart from the name', () => {
+    const cases: [string, string[]][] = [
+      ['Judge Cornelis Proefman', ['judge']],
+      ['Detective Inspector George Pickett', ['detective', 'inspector']],
+      ['General van der Berg', ['general']],
+      ['Miss Edith Dunn', []],
+      ['Martin Luther King', []],
+      ['King Street', []],
+      ['Detective', []],
+    ];
+    for (const [name, titles] of cases) expect(titleWords(name), name).toEqual(titles);
+  });
+
   it('KI-996: a name of two-letter words is found where it is written as a name, and nowhere else', () => {
     const grounded = (name: string, text: string) => nameGrounded(name, new WordIndex(text));
     expect(nameTokens('Li Bo')).toEqual(['li', 'bo']);
@@ -282,16 +296,26 @@ describe('capitals that name nobody (KI-996)', () => {
   });
 
   it('a title in Title Case names somebody only where the story, or the title itself, makes it a name', () => {
-    const names = (title: string, ...others: string[]) => unknownNamesInTitle(title, others, known);
+    const names = (title: string, ...others: string[]) => unknownNamesInTitle(title, others, known).names;
+    const doubtful = (title: string, ...others: string[]) => unknownNamesInTitle(title, others, known).doubtful;
     for (const title of ['A Very Small War', 'The Longest Sunday in the Navy', 'Hymns and Whisky: The Friendly Front', 'Two Blinking Boxes', 'Thirty Seconds to Spare', "They Didn't Blow the Skylight", 'Two Out of Six', 'The Skylight', 'Harker Takes the Keys']) {
-      expect(names(title, 'The clerk waits at the bank.'), title).toEqual([]);
+      expect(unknownNamesInTitle(title, ['The clerk waits at the bank.'], known), title).toEqual({ names: [], doubtful: [] });
     }
     expect(names('Willem Fakerson Arrives', 'The door opens, and Fakerson steps in.')).toEqual(['Fakerson']);
     expect(names('The Fakerson Affair', 'The clerk meets Fakerson.')).toEqual(['Fakerson']);
-    // First in its sentence, where a capital says nothing: it does something alone, as no thing does.
-    expect(names('The Fakerson Affair', 'The door is open. Fakerson opens the safe.')).toEqual(['Fakerson']);
-    for (const other of ['Boxes blink on the desk.', 'Boxes across the floor.', 'The box opens.', 'Boxes. Then silence.']) expect(names('Two Blinking Boxes', other), other).toEqual([]);
-    expect(names('Hymns and Whisky', 'Whisky flows. They share the whisky.')).toEqual([]);
+    // First in its sentence, where a capital says nothing: it does something alone, as a person does, or a silence.
+    expect(doubtful('The Fakerson Affair', 'The door is open. Fakerson opens the safe.')).toEqual(['Fakerson']);
+    for (const [title, other, word] of [
+      ['A Perfect Silence', 'Silence falls over the inn.', 'Silence'],
+      ['Ten Minutes of Panic', 'Panic spreads from table to table.', 'Panic'],
+      ['A Shadow of Suspicion', 'Suspicion falls on the clerk.', 'Suspicion'],
+    ] as const) {
+      expect(unknownNamesInTitle(title, [other], known), title).toEqual({ names: [], doubtful: [word] });
+    }
+    for (const other of ['Boxes blink on the desk.', 'Boxes across the floor.', 'The box opens.', 'Boxes. Then silence.']) {
+      expect(unknownNamesInTitle('Two Blinking Boxes', [other], known), other).toEqual({ names: [], doubtful: [] });
+    }
+    expect(doubtful('Hymns and Whisky', 'Whisky flows. They share the whisky.')).toEqual([]);
     expect(names('Fakerson Robs the Bank', 'The clerk waits.')).toEqual(['Fakerson']);
     expect(names('A Clerk Called Burgess', 'The clerk waits.')).toEqual(['Burgess']);
     // An ordinary word before a verb, which the story knows as one.
@@ -300,9 +324,21 @@ describe('capitals that name nobody (KI-996)', () => {
 
   it('a title in sentence case is read as any text is', () => {
     for (const title of ['The keys of Dawson', 'The Dawson bet', 'A day at Vauxhall with Dawson', 'How Dawson ran', 'Harker and the box']) {
-      expect(unknownNamesInTitle(title, [], known), title).toEqual(unknownProperNouns(title, known));
+      expect(unknownNamesInTitle(title, [], known), title).toEqual({ names: unknownProperNouns(title, known), doubtful: [] });
     }
-    expect(unknownNamesInTitle('The Dawson bet', [], known)).toEqual(['Dawson']);
+    expect(unknownNamesInTitle('The Dawson bet', [], known).names).toEqual(['Dawson']);
+  });
+
+  it('a title with one capital after its first word may be in either: its word is doubtful, not passed over', () => {
+    const read = (title: string, ...others: string[]) => unknownNamesInTitle(title, others, known);
+    for (const [title, word] of [['Murder in Lisbon', 'Lisbon'], ['Meeting Fakerson', 'Fakerson'], ['Missing Pieces', 'Pieces']] as const) {
+      expect(read(title, 'The clerk waits.'), title).toEqual({ names: [], doubtful: [word] });
+    }
+    // The story makes it a name, or an ordinary word.
+    expect(read('Meeting Fakerson', 'The clerk meets Fakerson.')).toEqual({ names: ['Fakerson'], doubtful: [] });
+    expect(read('Missing Pieces', 'The clerk counts the pieces.')).toEqual({ names: [], doubtful: [] });
+    // After an article, a number or a pronoun it is no name.
+    for (const title of ['The Verdict', 'No Witnesses', 'Two Thieves', 'He Knew']) expect(read(title), title).toEqual({ names: [], doubtful: [] });
   });
 });
 
@@ -340,7 +376,7 @@ describe('references a model writes its own way (KI-996)', () => {
     expect(matchRef(given, claims)).toBe(ref);
   });
 
-  it.each(['C099', 'C013', 'S012', '12', '', 'C012, C014', 'C12-C14', 'the claim about the keys'])('guesses nothing for %j', (given) => {
+  it.each(['C099', 'C013', 'S012', '12', '', 'C012, C014', 'C12-C14', 'the claim about the keys', 'C012/013', 'C012 and 13', 'C012-13', 'C012, 13 and 14', 'C012 – 013', 'C012, and 13 (PROBABLE)'])('guesses nothing for %j', (given) => {
     expect(matchRef(given, claims)).toBeNull();
   });
 
@@ -348,6 +384,8 @@ describe('references a model writes its own way (KI-996)', () => {
     expect(matchRef('the Tavern Colleges', parts)).toBe('S03');
     expect(matchRef('S4', parts)).toBe('S04');
     expect(matchRef('S03 — The tavern colleges', parts)).toBe('S03');
+    // A title may begin with a number.
+    for (const title of ['14 months for one night', '1855: the night train', '5,000 euros of scrap']) expect(matchRef(`S03 — ${title}`, parts), title).toBe('S03');
     expect(matchRef('The empty case', parts)).toBeNull();
     // Two that differ only in what is ignored: nothing is guessed.
     expect(matchRef('C1', [{ ref: 'C01' }, { ref: 'C001' }])).toBeNull();

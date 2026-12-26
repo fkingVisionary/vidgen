@@ -334,10 +334,16 @@ describe('Story Engine 2.0 architecture: uncertain history keeps its status', ()
     for (const good of ['Contemporary accounts indicate that many refused to pay.', 'Records suggest many buyers refused.']) {
       expect(told(good).content.sequences[4]!.presentation[0]!.instruction).toBe(good);
     }
-    for (const weak of ['State that many buyers refused to pay.', 'By most accounts he is the author.']) {
+    for (const weak of ['This claim is probable.', 'By most accounts he is the author.', 'Attribute it to the state archive.']) {
       const built = told(weak);
       expect(built.findings).toEqual([]);
       expect(built.content.sequences[4]!.presentation[0]!.instruction).toBe(`${DEFAULT_PRESENTATION_INSTRUCTION.HEDGE} ${weak}`);
+    }
+    // One that asks for a plain telling is not kept beside the hedge: the writer could follow either.
+    for (const plain of ['State that many buyers refused to pay.', 'State plainly as fact that every buyer refused to pay.', 'Say it plainly.', 'Tell it as an established fact.']) {
+      const built = told(plain);
+      expect(built.content.sequences[4]!.presentation[0]!.instruction, plain).toBe(DEFAULT_PRESENTATION_INSTRUCTION.HEDGE);
+      expect(built.notes, plain).toContain('Sequence 5: the presentation of C006 (PROBABLE) did not word its hedge: the standard one takes its place');
     }
   });
 
@@ -494,7 +500,7 @@ describe('Story Engine 2.0 architecture: no invented names, places, figures or d
     ]);
     expect(built.notes).toEqual(expect.arrayContaining([
       'Sequence 2: the location "Amsterdam" is now RECONSTRUCTION, not DOCUMENTED: Amsterdam is not in its evidence',
-      'Sequence 3: the time of day "midnight" is now RECONSTRUCTION, not DOCUMENTED: its evidence does not give it',
+      'Sequence 3: the time of day "midnight" is now RECONSTRUCTION, not DOCUMENTED: its evidence does not say "midnight"',
     ]));
     expect(details(built, 'UNKNOWN_NAME')).toEqual([]);
     expect(details(built, 'UNKNOWN_NAME_UNSPOKEN')).toEqual(['2: writes "Amsterdam" in a heading, the setting or a note for the pictures, and the evidence does not know it: if it is a name, take it out']);
@@ -505,7 +511,7 @@ describe('Story Engine 2.0 architecture: no invented names, places, figures or d
 
 describe('a good plan is not refused for how it is written (KI-996)', () => {
   const unspoken = (b: BuiltArchitecture) => details(b, 'UNKNOWN_NAME_UNSPOKEN').map((d) => /^\d+: writes "([^"]*)"/.exec(d)?.[1]);
-  const avoided = (b: BuiltArchitecture, n: number) => b.content.sequences[n - 1]!.visual.mustAvoid.filter((x) => x.startsWith('the name "'));
+  const avoided = (b: BuiltArchitecture, n: number) => b.content.sequences[n - 1]!.visual.mustAvoid.filter((x) => x.includes('the evidence does not give that name'));
 
   it.each(['Dawn', 'Dusk', 'Evening', 'Afternoon', 'Golden hour', 'Daytime', 'Unspecified', 'Broad daylight', 'Late afternoon', 'Broad Daylight', 'Dawn, then broad daylight'])('the time of day %j names nobody', (value) => {
     for (const basis of ['RECONSTRUCTION', 'DOCUMENTED'] as const) expect(build(draft((o) => (seq(o, 1).setting.timeOfDay = { value, basis }))).findings).toEqual([]);
@@ -515,8 +521,46 @@ describe('a good plan is not refused for how it is written (KI-996)', () => {
     expect(build(draft((o) => (seq(o, 1).setting.date = { value, basis: 'RECONSTRUCTION' }))).findings).toEqual([]);
   });
 
-  it.each(['Inside a cabin', 'Open sea', 'Deck of the ship', 'Various', 'Haarlem', 'Tavern room', 'Outside the town hall, Alkmaar'])('the place %j is no invented one', (value) => {
+  it.each(['Inside a cabin', 'Open sea', 'Deck of the ship', 'Various', 'Haarlem', 'Tavern room', 'Outside the town hall, Alkmaar', 'Courtroom', 'Office of the mayor', "Guard's van", 'Haarlem, courtyard', 'Interior: Kitchen of the inn', 'Night train'])('the place %j is no invented one', (value) => {
     expect(build(draft((o) => (seq(o, 1).setting.location = { value, basis: 'RECONSTRUCTION' }))).findings).toEqual([]);
+  });
+
+  it.each([
+    ['Lisbon harbour', 'Lisbon'],
+    ['Chicago courtroom', 'Chicago'],
+    ['Paris rooftop, late', 'Paris'],
+    ['Vauxhall yard', 'Vauxhall'],
+    ['Vauxhall', 'Vauxhall'],
+    ['Courtroom, Chicago', 'Chicago'],
+    ['Exterior: Lisbon harbour', 'Lisbon'],
+    ['Harbour – Lisbon', 'Lisbon'],
+    ['Harbour of Lisbon', 'Lisbon'],
+    ["Fakerson's office", 'Fakerson'],
+  ])('the invented place %j is a warning, a line for the pictures, and never documented', (value, name) => {
+    const built = build(draft((o) => (seq(o, 1).setting.location = { value, basis: 'DOCUMENTED' })));
+    expect(unspoken(built)).toEqual([name]);
+    expect(avoided(built, 1)).toHaveLength(1);
+    expect(built.content.sequences[0]!.setting.location.basis).toBe('RECONSTRUCTION');
+    expect(report(built).passed).toBe(true);
+  });
+
+  it('an ordinary place no claim speaks of is a reconstruction too, without a warning; one the evidence gives stays documented', () => {
+    const placed = (value: string) => build(draft((o) => (seq(o, 1).setting.location = { value, basis: 'DOCUMENTED' })));
+    const courtroom = placed('Courtroom');
+    expect(courtroom.findings).toEqual([]);
+    expect(courtroom.notes).toContain('Sequence 1: the location "Courtroom" is now RECONSTRUCTION, not DOCUMENTED: Courtroom is not in its evidence');
+    for (const value of ['Haarlem', 'Inside Haarlem']) expect(placed(value).content.sequences[0]!.setting.location.basis, value).toBe('DOCUMENTED');
+  });
+
+  it('a season, or an early or late part of a year, that the evidence does not say is not documented', () => {
+    const dated = (value: string, n = 1) => build(draft((o) => (seq(o, n).setting.date = { value, basis: 'DOCUMENTED' })));
+    for (const [value, said] of [['Autumn 1637', 'autumn'], ['Spring 1637', 'spring'], ['Late summer 1637', 'summer, late'], ['Mid-February 1637', 'mid']] as const) {
+      const built = dated(value);
+      expect(built.findings, value).toEqual([]);
+      expect(built.content.sequences[0]!.setting.date.basis, value).toBe('RECONSTRUCTION');
+      expect(built.notes, value).toContain(`Sequence 1: the date "${value}" is now RECONSTRUCTION, not DOCUMENTED: its evidence does not say "${said}"`);
+    }
+    for (const value of ['February 1637', '1637']) expect(dated(value).content.sequences[0]!.setting.date.basis, value).toBe('DOCUMENTED');
   });
 
   it.each(['A Very Small War', 'The Longest Sunday in the Navy', 'Hymns and Whisky: The Friendly Front', 'Two Blinking Boxes', 'Thirty Seconds to Spare', "They Didn't Blow the Skylight"])('the title %j names nobody', (title) => {
@@ -551,7 +595,7 @@ describe('a good plan is not refused for how it is written (KI-996)', () => {
       const built = build(draft(change));
       expect(unspoken(built), where).toEqual(['Harbor']);
       expect(blockingCount(built.findings), where).toBe(0);
-      expect(avoided(built, 1), where).toEqual(['the name "Harbor" written on a sign or a caption (the evidence does not give it)']);
+      expect(avoided(built, 1), where).toEqual(['"Harbor" as a place or a person or in writing (the evidence does not give that name: show an unnamed one)']);
       expect(statusOf(report(built), 'unspoken_names'), where).toBe('WARN');
       expect(report(built).passed, where).toBe(true);
     }
@@ -567,9 +611,22 @@ describe('a good plan is not refused for how it is written (KI-996)', () => {
 
   it('an invented person in a Title Case heading is found by what the story, or the heading, does with the name', () => {
     const titled = (title: string, description?: string) => build(draft((o) => { seq(o, 1).title = title; if (description) beat(o, 1, 2).description = description; }));
-    expect(details(titled('Willem Fakerson Arrives', 'Fakerson opens the door (test).'), 'UNKNOWN_NAME')).toHaveLength(1);
     expect(details(titled('Willem Fakerson Arrives', 'The door opens for Fakerson (test).'), 'UNKNOWN_NAME')).toHaveLength(1);
+    expect(details(titled('Fakerson Robs the Inn', 'Fakerson opens the door (test).'), 'UNKNOWN_NAME')).toHaveLength(1);
     expect(unspoken(titled('Fakerson Robs the Inn'))).toEqual(['Fakerson']);
+    // Where a name and an ordinary noun look the same, it warns, and the plan stands.
+    for (const [title, line, word] of [
+      ['Willem Fakerson Arrives', 'Fakerson opens the door (test).', 'Fakerson'],
+      ['A Perfect Silence', 'Silence falls over the inn.', 'Silence'],
+      ['Ten Minutes of Panic', 'Panic spreads from table to table.', 'Panic'],
+      ['A Shadow of Suspicion', 'Suspicion falls on the clerk.', 'Suspicion'],
+      ['Total Silence', 'Silence falls over the inn.', 'Silence'],
+    ] as const) {
+      const built = titled(title, line);
+      expect(unspoken(built), title).toEqual([word]);
+      expect(blockingCount(built.findings), title).toBe(0);
+    }
+    for (const [title, word] of [['Murder in Lisbon', 'Lisbon'], ['Meeting Fakerson', 'Fakerson']] as const) expect(unspoken(titled(title)), title).toEqual([word]);
     // A name on the record is no finding, whatever the case.
     expect(titled('Jan Testbroek Dies').findings).toEqual([]);
   });

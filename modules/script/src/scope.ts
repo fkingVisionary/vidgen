@@ -14,7 +14,7 @@ import {
   type StoryCastMember,
   type StorySequenceV2,
 } from '@docengine/core';
-import { nameTokens, outsidePeople, wordTokens, type EvidenceBase } from '@docengine/story/shared';
+import { nameTokens, outsidePeople, titleWords, wordTokens, type EvidenceBase } from '@docengine/story/shared';
 
 /**
  * What a script may tell: the approved architecture and the evidence it
@@ -56,13 +56,14 @@ export interface CastInfo {
 /**
  * The words that identify a cast member in narration: any word of their name
  * (writers use first names as often as surnames), or "you"/"your" for the
- * viewer's POV. Groups and roles ("the florists") are identified by their last word.
+ * viewer's POV. Groups and roles ("the florists") are identified by their last word. A person's rank or office counts
+ * too: it is no part of their name, but "the judge believes none of it" still gives Judge Proefman a thought (KI-996).
  */
 export function castTokens(m: StoryCastMember): string[] {
   if (m.kind === 'POV_PROXY') return ['you', 'your'];
   const t = nameTokens(m.name).filter((w) => w.length >= 3);
   if (m.kind === 'REAL_GROUP' || m.kind === 'REAL_ROLE') return t.length ? [t.at(-1)!] : [];
-  return t;
+  return [...titleWords(m.name), ...t];
 }
 
 export function buildScope(args: { architectureId: string; architectureVersion: number; architecture: StoryArchitectureContentV2; evidence: EvidenceBase; style?: ScriptStyleProfile; fictionDevices?: FictionDevicePolicy; episodeStory?: boolean }): ScriptScope {

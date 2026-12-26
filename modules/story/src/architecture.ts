@@ -41,6 +41,7 @@ import {
   quoteFoundIn,
   quotedPassages,
   rawWords,
+  smallWords,
   subjectVerbObject,
   unknownNamesInTitle,
   unknownProperNouns,
@@ -242,22 +243,44 @@ export function storyTexts(s: StorySequenceV2): string[] {
   return [s.title, ...heardTexts(s), s.setting.location.value, s.setting.date.value, s.setting.timeOfDay.value, ...pictureTexts(s)];
 }
 
-/** First words of a place that only describe it ("Various", "Outside the bank"). */
-const PLACE_DESCRIPTIONS = new Set(
+/** First words of a place that say only where, and state nothing ("Various", "Outside the bank"). */
+const PLACE_POSITIONS = new Set(
   (
-    'various several multiple unknown unspecified indoors outdoors inside outside interior exterior aboard above below ' +
-    'beneath under behind beside between near off around along across through over'
+    'various several multiple unknown unspecified somewhere nowhere elsewhere indoors outdoors inside outside ' +
+    'interior exterior aboard above below beneath under behind beside between beyond among near off around along ' +
+    'across through over past within halfway just'
   ).split(' '),
 );
 
 /**
- * A place, for unknownProperNouns. It is a phrase, so its first word names something where a phrase about a thing would
- * not stop or go on with another capital ("Vauxhall", "Vauxhall, a yard", "Friday Harbor"); in "Open sea" and "Deck of
- * the Satellite" it starts the phrase (KI-996: "Inside a cabin" failed a plan as an invented place).
+ * First words of a place that name no place ("Tavern room", "Open sea", "Guard's van"). The list need not be complete:
+ * a word it lacks costs a needless warning. A word that is mostly a name stays off it, or that place would be missed.
  */
-function placePhrase(place: string): string {
-  const first = /^(\p{Lu}[\p{L}'’-]*)(?=$|\s*[,;(–—]|\s+\p{Lu})/u.exec(place)?.[1];
-  return first && !PLACE_DESCRIPTIONS.has(first.toLowerCase()) ? `at ${place}` : place;
+const PLACE_WORDS = new Set(
+  (
+    'airport alley apartment archive attic back backstage balcony bank bar barn basement beach bedroom bridge ' +
+    'building busy cabin cafe camp canal captain car carriage cash castle cathedral cellar cemetery central chapel ' +
+    'church city clerk coast control corridor cottage country countryside court courthouse courtroom courtyard ' +
+    'crime crossroads crowded dark deck depot desert different dining district dock empty engine entrance factory ' +
+    'farm field flat forest front gallery garage garden gate government ground guard hall hallway harbor harbour ' +
+    'headquarters high highway hill hospital hotel house hut inn interrogation island jail judge keeper kitchen ' +
+    'laboratory lake lane large library little living loading lobby local long low lower luggage main manager ' +
+    'market mayor meeting mountain museum narrow new newspaper newsroom office old open owner palace park parking ' +
+    'parliament pier plane platform police port press prison private public quay quiet railway remote restaurant ' +
+    'river road roof rooftop room rural same scene sea security ship shop shore side site small square stage ' +
+    'stairwell station store street strongroom studio suburb suburban tavern theater theatre three ticket tower ' +
+    'town train truck tunnel two university upper van vault village waiting warehouse wide window workshop yard'
+  ).split(' '),
+);
+
+/**
+ * A place, for unknownProperNouns: each of its phrases is read as standing inside a sentence, so that its first word
+ * counts as a name as well ("Lisbon harbour", "Courtroom, Lisbon"), but for the words in `ordinary`, which only start
+ * the phrase (KI-996: "Inside a cabin" failed a plan as an invented place).
+ */
+function placePhrases(place: string, ordinary: { has(word: string): boolean }): string {
+  const phrases = place.split(/[:;,()–—]|\s-\s/).map((p) => p.trim()).filter(Boolean);
+  return phrases.map((p) => (ordinary.has(wordTokens(rawWords(p)[0] ?? '')[0] ?? '') ? p : `at ${p}`)).join('\n');
 }
 
 /**
@@ -268,22 +291,35 @@ function placePhrase(place: string): string {
 function unknownNames(s: StorySequenceV2, known: { has(word: string): boolean }): { heard: string[]; unspoken: string[] } {
   const heard = heardTexts(s);
   const { location, date, timeOfDay } = s.setting;
-  const notes = [placePhrase(location.value), ...pictureTexts(s)].map((t) => t.replace(/:\s|\s[–—-]\s/g, '\n'));
+  const small = smallWords([...heard, ...pictureTexts(s)].join('\n'));
+  const ordinary = { has: (word: string) => PLACE_POSITIONS.has(word) || PLACE_WORDS.has(word) || small.has(word) };
+  const pictures = pictureTexts(s).map((t) => t.replace(/:\s|\s[–—-]\s/g, '\n'));
+  const notes = [placePhrases(location.value, ordinary), ...pictures];
   // In a date or a time of day "Dawn" is no person.
   const when = { has: (word: string) => isTimeWord(word) || known.has(word) };
-  const inTitle = unknownNamesInTitle(s.title, [...heard, ...notes], known);
-  // "Fakerson opens the door": first in its sentence a capital says nothing, but the title knows it for a name.
+  const { names: inTitle, doubtful } = unknownNamesInTitle(s.title, [...heard, ...notes], known);
+  // "Fakerson opens the door": first in its sentence a capital says nothing, but the title knows it for a name. Where
+  // the title does not either ("A Perfect Silence", "Silence falls over the inn"), it stays a warning.
   const heardWords = new Set(rawWords(heard.join('\n')));
   const spoken = new Set([...unknownProperNouns(heard.join('\n'), known), ...inTitle.filter((name) => heardWords.has(name))]);
-  const written = new Set([...inTitle, ...unknownProperNouns(notes.join('\n'), known), ...unknownProperNouns(`${date.value}\n${timeOfDay.value}`, when)]);
+  const written = new Set([
+    ...inTitle,
+    ...doubtful,
+    ...unknownProperNouns(notes.join('\n'), known),
+    ...unknownProperNouns(`${date.value}\n${timeOfDay.value}`, when),
+  ]);
   return { heard: [...spoken], unspoken: [...written].filter((name) => !spoken.has(name)) };
 }
 
 /** The names of one sequence passed on to the pictures: a plan with more has another trouble. */
 const MAX_AVOIDED_NAMES = 6;
-/** Carried in a sequence's mustAvoid, so the storyboard writer and the owner see it: a picture can show a name as well. */
-const avoidName = (name: string) => `the name "${name}" written on a sign or a caption (the evidence does not give it)`;
-const AVOIDED_NAME = /^the name "[^"]*" written on a sign or a caption \(the evidence does not give it\)$/;
+/**
+ * Carried in a sequence's mustAvoid, so the storyboard writer and the owner see it. The place or the person itself is
+ * wrong, not only its name on a sign, so the line says what to show instead. Of a word that is no name it asks nothing.
+ */
+const AVOIDED = 'as a place or a person or in writing (the evidence does not give that name: show an unnamed one)';
+const avoidName = (name: string) => `"${name}" ${AVOIDED}`;
+const isAvoidedName = (line: string) => line.startsWith('"') && line.endsWith(`" ${AVOIDED}`);
 
 /** The selected units' own claims: the only story evidence an architecture may use (dossier order). */
 export function coreClaimsOf(units: readonly SelectedUnit[], evidence: EvidenceBase): string[] {
@@ -322,6 +358,9 @@ export function peopleMentioned(texts: readonly string[], people: readonly { nam
   const words = new Set(wordTokens(texts.join('\n')));
   return people.filter((p) => p.words.some((w) => words.has(w))).map((p) => p.name);
 }
+
+/** Words that place a date in its year, its month or its season: one the evidence does not say is a reconstruction. */
+const DATE_WORDS = ['spring', 'summer', 'autumn', 'fall', 'winter', 'early', 'mid', 'late'];
 
 /** Words for a time of day: one the evidence does not give is a reconstruction. */
 const TIME_WORDS = ['morning', 'afternoon', 'evening', 'night', 'dawn', 'dusk', 'noon', 'midday', 'midnight', 'sunrise', 'sunset', 'nightfall', 'daybreak', 'twilight'];
@@ -616,7 +655,7 @@ export function buildArchitecture(written: ArchitectOutput, evidence: EvidenceBa
       mustShow: s.visual.mustShow
         .map((m) => ({ detail: clean(m.detail), claimKeys: orderedKeys(m.claimKeys.map((k) => k.trim()).filter((k) => known(k, 'a visual detail')), evidence) }))
         .filter((m) => m.detail),
-      mustAvoid: s.visual.mustAvoid.map(clean).filter((x) => x && !AVOIDED_NAME.test(x)),
+      mustAvoid: s.visual.mustAvoid.map(clean).filter((x) => x && !isAvoidedName(x)),
       shotIdeas: s.visual.shotIdeas.map(clean).filter(Boolean),
     };
     for (const m of visual.mustShow) {
@@ -684,7 +723,7 @@ export function buildArchitecture(written: ArchitectOutput, evidence: EvidenceBa
     }
     for (const name of unknown.unspoken) {
       finding('UNKNOWN_NAME_UNSPOKEN', `writes "${name}" in a heading, the setting or a note for the pictures, and the evidence does not know it: if it is a name, take it out`);
-      if (visual.mustAvoid.filter((x) => AVOIDED_NAME.test(x)).length < MAX_AVOIDED_NAMES) visual.mustAvoid.push(avoidName(name));
+      if (visual.mustAvoid.filter(isAvoidedName).length < MAX_AVOIDED_NAMES) visual.mustAvoid.push(avoidName(name));
     }
 
     const claimKeys = orderedKeys(keys, evidence);
@@ -698,16 +737,26 @@ export function buildArchitecture(written: ArchitectOutput, evidence: EvidenceBa
     const evidenceWords = new WordIndex(evidenceText);
 
     // A setting presented as documented must be in this sequence's evidence; one that is not is a reconstruction (KI-996).
+    // That goes for ordinary places as well: a "Tavern room" no claim speaks of is imagined, as "Lisbon harbour" is.
     if (setting.location.basis === 'DOCUMENTED') {
-      const places = unknownProperNouns(placePhrase(setting.location.value), evidenceWords);
+      const places = unknownProperNouns(placePhrases(setting.location.value, PLACE_POSITIONS), evidenceWords);
       if (places.length) {
         setting.location.basis = 'RECONSTRUCTION';
         notes.push(`Sequence ${number}: the location "${setting.location.value}" is now RECONSTRUCTION, not DOCUMENTED: ${places.join(', ')} is not in its evidence`);
       }
     }
-    if (setting.timeOfDay.basis === 'DOCUMENTED' && TIME_WORDS.some((t) => wordTokens(setting.timeOfDay.value).includes(t) && !evidenceWords.has(t))) {
-      setting.timeOfDay.basis = 'RECONSTRUCTION';
-      notes.push(`Sequence ${number}: the time of day "${setting.timeOfDay.value}" is now RECONSTRUCTION, not DOCUMENTED: its evidence does not give it`);
+    // Compared word for word: one letter's difference makes "nearly" of "early", and "right" of "night".
+    const stated = new Set(wordTokens(evidenceText));
+    const times = [
+      { field: setting.date, what: 'date', words: DATE_WORDS },
+      { field: setting.timeOfDay, what: 'time of day', words: TIME_WORDS },
+    ];
+    for (const { field, what, words } of times) {
+      const unsaid = words.filter((w) => wordTokens(field.value).includes(w) && !stated.has(w) && !stated.has(`${w}s`));
+      if (field.basis !== 'DOCUMENTED' || unsaid.length === 0) continue;
+      field.basis = 'RECONSTRUCTION';
+      const why = `its evidence does not say "${unsaid.join(', ')}"`;
+      notes.push(`Sequence ${number}: the ${what} "${field.value}" is now RECONSTRUCTION, not DOCUMENTED: ${why}`);
     }
 
     // Quotation marks: a verified quotation from this sequence's evidence, or a planned invented line.

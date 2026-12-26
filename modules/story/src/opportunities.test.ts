@@ -162,6 +162,9 @@ describe('content opportunities', () => {
     for (const title of ['Two Blinking Boxes', 'Thirty Seconds to Spare', "They Didn't Blow the Skylight", 'The Longest Run']) expect(run([short({ title })]).removed, title).toEqual([]);
     expect(run([short({ title: 'Willem Fakerson Arrives', hook: 'Was Fakerson really worth a house?' })]).removed[0]!.reason).toBe('names Fakerson, which neither the evidence nor the declared cast knows');
     expect(run([short({ title: 'The bet of Fakerson' })]).removed[0]!.reason).toMatch(/^names Fakerson,/);
+    // Viewers read this title, so what may be a name goes too.
+    expect(run([short({ title: 'Murder in Lisbon' })]).removed[0]!.reason).toMatch(/^names Lisbon,/);
+    expect(run([short({ title: 'Meeting Fakerson' })]).removed[0]!.reason).toMatch(/^names Fakerson,/);
   });
 
   it('lets LONG_FORM and SHORT coexist on the same beats, and fits durations, independence and scores to the format', () => {

@@ -157,7 +157,8 @@ export function buildAngles(raw: AnglesOutput, units: readonly SelectedUnit[], e
       remove(`names ${outside.join(', ')}, who is not in the story units' evidence`);
       return;
     }
-    const names = [...new Set([...titles.flatMap((t) => unknownNamesInTitle(t, told, known)), ...unknownProperNouns(told.join('\n'), known)])];
+    const inTitles = titles.map((t) => unknownNamesInTitle(t, told, known));
+    const names = [...new Set([...inTitles.flatMap((t) => t.names), ...unknownProperNouns(told.join('\n'), known)])];
     if (names.length) {
       remove(`names ${names.join(', ')}, which the evidence does not know (fictional devices are described, not named)`);
       return;
@@ -172,6 +173,10 @@ export function buildAngles(raw: AnglesOutput, units: readonly SelectedUnit[], e
     const reasons = new Map(r.unusedUnits.map((u) => [u.unitKey.trim(), clean(u.reason)]));
     const unusedUnits = units.filter((u) => !u.reserve && !unitKeys.includes(u.key)).map((u) => ({ unitKey: u.key, reason: reasons.get(u.key) || NO_REASON }));
     const warnings = units.filter((u) => !u.reserve && u.priority === 'HIGH' && !unitKeys.includes(u.key)).map((u) => `leaves out ${u.key} "${u.title}", which the editor marked HIGH priority`);
+    const doubtful = [...new Set(inTitles.flatMap((t) => t.doubtful))];
+    if (doubtful.length) {
+      warnings.push(`writes ${doubtful.join(', ')} in a title: if it is a name, the evidence does not know it`);
+    }
     const reserveUsed = used.filter((u) => u.reserve).map((u) => u.key);
     if (reserveUsed.length) angleNotes.push(`uses ${reserveUsed.join(', ')}, approved by the editor but not selected`);
 

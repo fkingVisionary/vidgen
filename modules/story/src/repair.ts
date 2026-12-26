@@ -62,10 +62,15 @@ export function repairRefs(
   };
 }
 
+/** Words that ask for a plain telling: beside a hedge the writer would read both, and could follow either. */
+const PLAIN_TELLING =
+  /\bstate (?:it|this|that|plainly|as)\b|\bplainly\b|\bas (?:an? )?(?:plain |established )?(?:fact|truth|true)\b/i;
+
 /**
  * How a claim that is not ESTABLISHED must be told: the kind its verdict requires, in the planner's own words where
  * they do the job. Without words, or with a hedge that names no doubt, the standard instruction stands first; words
- * written for a less careful telling ("State it plainly") are dropped with their label. `mended` says what was done.
+ * written for a less careful telling are dropped, with their label or by what they ask ("State it plainly"). `mended`
+ * says what was done.
  */
 export function presentationFor(
   claimKey: string,
@@ -75,11 +80,15 @@ export function presentationFor(
   const standard = DEFAULT_PRESENTATION_INSTRUCTION[required];
   const told = (instruction: string, mended: string | null) => ({ presentation: { claimKey, presentation: required, instruction }, mended });
   if (!given?.instruction) return told(standard, `has no instruction: the standard one for ${required} is used`);
-  const before = given.instruction.startsWith(standard) ? given.instruction : `${standard} ${given.instruction}`;
+  const said = given.instruction;
+  const before = said.startsWith(standard) ? said : PLAIN_TELLING.test(said) ? standard : `${standard} ${said}`;
   if (given.presentation !== required) {
     const careful = PRESENTATIONS.indexOf(given.presentation) > PRESENTATIONS.indexOf(required);
     return told(careful ? before : standard, `was labelled ${given.presentation}: its verdict requires ${required}`);
   }
-  if (required === 'HEDGE' && !HEDGE_PATTERN.test(given.instruction)) return told(before, 'did not word its hedge: the standard one is put first');
-  return told(given.instruction, null);
+  if (required === 'HEDGE' && !HEDGE_PATTERN.test(said)) {
+    const how = before === standard ? 'takes its place' : 'is put first';
+    return told(before, `did not word its hedge: the standard one ${how}`);
+  }
+  return told(said, null);
 }

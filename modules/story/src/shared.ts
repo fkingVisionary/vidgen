@@ -20,6 +20,7 @@ export {
   quotedPassages,
   sentences,
   subjectVerbObject,
+  titleWords,
   unknownProperNouns,
   wordTokens,
 } from './text.ts';

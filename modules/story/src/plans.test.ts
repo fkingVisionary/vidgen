@@ -206,7 +206,7 @@ const jewels: Case = {
           beat('STAKES', 'DOCUMENTED', 'In 4 days the King comes to wear the star.', ['C005']),
           beat('REVEAL', 'DOCUMENTED', 'The lock is whole: somebody used a key.', ['C002', 'C003'], ['R1']),
         ],
-        setting: { location: documented('Strongroom of Dorvik Castle'), date: documented('Early July 1907'), timeOfDay: imagined('Morning') },
+        setting: { location: documented('Strongroom of Dorvik Castle'), date: documented('6 July 1907'), timeOfDay: imagined('Morning') },
         visual: { environment: 'A stone room with one lamp.', visualMetaphor: 'An empty cushion the shape of a star.', shotIdeas: ['Wide shot – Shadows on the empty case'] },
         continuity: { carriesOut: ['the empty case'], opens: [{ id: 'Q1', question: 'Who had a key?' }], timeJump: 'NONE' },
       }),
