@@ -6,7 +6,7 @@ import { buildScenes } from './build.ts';
 import { continuityFlags } from './continuity.ts';
 import { LEAVE_AFTER_MS, LEAVE_MS, faceTheAction, keepPosing, leaveAfterCut, leaveBeforeCut } from './places.ts';
 import type { PlannedScene } from './plan.ts';
-import { seatedThrough } from './seated.ts';
+import { seatedThrough, withSeats } from './seated.ts';
 import { spritePath } from './types.ts';
 
 /**
@@ -269,5 +269,35 @@ describe('through the build (SYS-1g)', () => {
 
   it('without the seats known, as before: standing and sitting in turn', () => {
     expect(new Set(sprites(run(false)))).toEqual(new Set(['base.png', 'seated-at-desk.png', 'seated-hand-on-paper.png']));
+  });
+});
+
+describe('the renderer is told which drawings sit on a seat (KI-983)', () => {
+  const sits = actor('a1', 0.5, [[0, pose(OFFICER, 'seated-at-desk')], [2000, pose(OFFICER, 'base')]], { hops: [500], talk: [[400, 1500]] });
+  const stands = actor('a2', 0.8, [[0, pose(JUDGE, 'base')]]);
+  const marks = (p: RenderStageParams) => p.actors.map((a) => a.poses.map((x) => x.seated));
+
+  it('marks each pose drawn on a seat, and no other; the hops and the lines stay as they were (the sounds are laid on them)', () => {
+    const p = scene(OFFICE, [sits, stands]);
+    const r = withSeats(p, seated);
+    expect(marks(r)).toEqual([[true, undefined], [undefined]]);
+    expect([r.actors[0]!.hops, r.actors[0]!.talk, r.actors[1]]).toEqual([[500], [[400, 1500]], p.actors[1]]);
+    expect(RenderStageParams.parse(r)).toEqual(r);
+    // Marked already, or no one seated: the same scene.
+    expect(withSeats(r, seated)).toBe(r);
+    const none = scene(OFFICE, [stands]);
+    expect(withSeats(none, seated)).toBe(none);
+    // A mark its drawing does not have (a pose changed since) goes.
+    expect(marks(withSeats(r, () => false))).toEqual([[undefined, undefined], [undefined]]);
+  });
+
+  it('in the scene builder: marked where it knows the seats, and nowhere else', () => {
+    const planned: PlannedScene = { id: 'SH001', shotKey: 'SH001', startMs: 0, endMs: MS, template: 'stage', params: scene(OFFICE, [actor('a1', 0.5, [[0, pose(OFFICER, 'seated-at-desk')]]), stands]), source: 'choreography', notes: [], needs: [], fallback: null, fallbackReasons: [] };
+    const build = (o: { seated?: (sprite: string) => boolean }) =>
+      buildScenes({ planned: [planned], has: all, anchorPath: null, ambient: new Map(), surfaces: new Map(), maxHold: 60_000, motion: 'cartoon', places: { rooms: new Map(), vehicles: new Map() }, ...o }).final[0]!.params as RenderStageParams;
+    const known = build({ seated });
+    for (const a of known.actors) for (const x of a.poses) expect(x.seated, x.sprite).toBe(seated(x.sprite) ? true : undefined);
+    expect(known.actors.some((a) => a.poses.some((x) => x.seated))).toBe(true);
+    expect(build({}).actors.flatMap((a) => a.poses.map((x) => x.seated))).not.toContain(true);
   });
 });

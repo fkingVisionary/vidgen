@@ -647,6 +647,25 @@ describe('the corner cleared with a zooming camera', () => {
     expect(c.notes.join('; ')).toMatch(/actor\(s\) moved right of the narrator's corner.*camera key\(s\) eased/);
   });
 
+  it('sets a thing moved out of the corner only on a table as wide as its drawing (KI-983)', () => {
+    const keys = [{ atMs: 0, x: 0.1, y: 0.9, rotation: 0 }];
+    const banner = { id: 'p1', sprite: 'cast/props/banner.png', height: 0.1, keys, arc: 0, zIndex: 5 };
+    const p = scene({ props: [{ ...banner, placement: 'rests' }] });
+    const table = (x0: number, x1: number) => ({ floorY: 0.95, surfaces: [{ label: 'side table', y: 0.6, x0, x1 }] });
+    const put = (shape: number, x0: number, x1: number) => {
+      const opts = { fps: FPS, aspect: () => shape, surfaces: table(x0, x1) };
+      return clearNarratorZone(p, 5000, corner, opts).params.props[0]!.keys[0]!;
+    };
+    // 0.1 tall and as wide: 0.056 of the frame, on a table 0.1 wide. Three times as wide as tall: 0.169, on the floor.
+    const [from, to] = [corner.x1 + 0.02, corner.x1 + 0.12];
+    expect(put(1, from, to).y).toBeCloseTo(0.55, 3);
+    expect(put(3, from, to).y).toBeCloseTo(0.9, 3);
+    // On a table wide enough for it, it lies wholly on it: not over its edge.
+    const wide = put(3, corner.x1, corner.x1 + 0.2);
+    expect(wide.y).toBeCloseTo(0.55, 3);
+    expect(wide.x + 0.169 / 2).toBeLessThanOrEqual(corner.x1 + 0.2 + 0.002);
+  });
+
   it('a scene already clear is left as it is', () => {
     const p = scene({ actors: [actor('miller', 0.5)] });
     expect(clearNarratorZone(p, 5000, corner, { fps: FPS })).toEqual({ params: p, cleared: true, changed: false, notes: [] });

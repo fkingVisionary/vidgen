@@ -6,7 +6,7 @@ import { captionHits, clearCaptionBand } from './captions.ts';
 import { OBJECT_SIZE_SEEN, continuityFlags, type ContinuityScene } from './continuity.ts';
 import { openingsFolded } from './framing.ts';
 import type { PlannedScene } from './plan.ts';
-import { PROP_OPENING_MS, TAKE_SEEN_MS, brought, heldBetween, isKept, keepingTheirs, objectsBefore, objectsKept, objectsLeft, ownAtCut, propsFolded, restedWhereBuilt, restingBefore, stillThere, takenTimes, takersOf, type Away } from './prop-cuts.ts';
+import { PROP_OPENING_MS, TAKE_SEEN_MS, brought, heldBetween, isKept, keepingTheirs, objectsBefore, objectsKept, objectsLeft, ownAtCut, propsFolded, restedWhereBuilt, restingBefore, stillThere, takenTimes, takersOf, turnedTo, type Away } from './prop-cuts.ts';
 
 /**
  * KI-776 and KI-766: props at a cut. Story 1's render 4 keyed 58 of its 63 props on their shot's first word, so each
@@ -479,6 +479,38 @@ describe("a pose's name is read for what is in their hands, not what they point 
       ['kept1', 1500, 0],
       ['kept2', 1500, 0],
     ]);
+  });
+});
+
+describe('a pose named for someone turned to a thing (KI-983)', () => {
+  it('looking at it, pointing to it, reaching for it, tapping or showing it; not about them, nor someone on it, nor in any other doing', () => {
+    for (const pose of ['pointing', 'looking-at-map', 'peering-into-bag', 'tapping', 'reaching-out', 'showing-phone', 'presenting', 'watching-the-helicopter', 'arms-crossed-staring']) expect(turnedTo(sprite('officer', pose)), pose).not.toBeNull();
+    for (const pose of ['base', 'holding-phone', 'looking-around', 'looking-back', 'pointing-away', 'climbing-ladder', 'riding-helicopter', 'guarding-door', 'nodding', 'shrug', 'pointed-hat']) expect(turnedTo(sprite('officer', pose)), pose).toBeNull();
+  });
+
+  it('names the thing where its words do, after the doing word', () => {
+    const names = (pose: string, thing: string) => turnedTo(sprite('officer', pose))!.names(thing);
+    expect(names('looking-at-boxes', BOXES)).toBe(true);
+    expect(names('pointing-at-sack', SACK)).toBe(true);
+    expect(names('pointing', SACK)).toBe(false);
+    expect(names('pointing-at-tray', SACK)).toBe(false);
+    // The tray is in the hand that does not point.
+    expect(names('tray-in-hand-pointing', TRAY)).toBe(false);
+    expect(names('pointing-with-tray', TRAY)).toBe(false);
+    expect(names('pointing-with-tray-at-boxes', BOXES)).toBe(true);
+    // A word of two letters is no thing: "in" is not the ink.
+    expect(names('peering-in', 'cast/props/ink-bottle.png')).toBe(false);
+  });
+
+  it('is open only where it names nothing at all: a person, a watch, the sky or a side is a look at that', () => {
+    const open = (pose: string) => turnedTo(sprite('officer', pose))!.open;
+    const nothing = 'pointing tapping pencil-tapping-down looking-down looking-at-it watching-quietly reaching-out '
+      .concat('point-with-report looking-down-holding-phone holding-report-tap');
+    const something = 'pointing-at-robber staring-robber looking-at-watch looking-at-camera facing-camera looking-up '
+      .concat('looking-up-at-sky pointing-right glance-side looking-behind pointing-with-stick-at-robber ')
+      .concat('looking-holding-phone-pointing-at-robber pointing-at-sack');
+    for (const pose of nothing.split(' ')) expect(open(pose), pose).toBe(true);
+    for (const pose of something.split(' ')) expect(open(pose), pose).toBe(false);
   });
 });
 

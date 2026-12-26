@@ -5,24 +5,24 @@ import { Effect } from './effects.tsx';
 import { usePreload } from './images.ts';
 import { SceneLabel } from './parts.tsx';
 import {
-  actorBob,
+  actorBodyAt,
   actorMotionAt,
   cameraAt,
   cameraTransform,
   castGradeOf,
+  closingAt,
   facingAt,
-  hopLift,
   mixColour,
   popWobble,
   poseIndexAt,
   poseShiftOf,
-  poseSquash,
   propAt,
   propMirroredAt,
   ridesShownAt,
   rotationAt,
   STAGE_SPRINGS,
   stageMotionOf,
+  swayKeyOf,
   turnAbout,
 } from './stage-motion.ts';
 import { assetSrc, useTheme } from './theme.tsx';
@@ -41,7 +41,6 @@ import { msToFrame } from './timing.ts';
 const INK = '#111111';
 const POP_Z = 1000;
 const BACKDROP_Z = -1000;
-const POP_OUT_MS = 120;
 
 /** ms from the scene start → the scene's frame; and the frame → ms. */
 const useSceneMs = () => {
@@ -130,7 +129,9 @@ const ShapeBody: FC<{ shape: StageShape; cx: number; cy: number; w: number; h: n
 const Shape: FC<{ shape: StageShape }> = ({ shape }) => {
   const { frame, fps, ms } = useSceneMs();
   const { width, height, u, style } = useTheme();
-  if (ms < shape.atMs || (shape.untilMs !== undefined && ms > shape.untilMs)) return null;
+  // Shrinking away once its time is over (KI-983); the turn and the opening go on under it.
+  const closing = closingAt(shape, ms);
+  if (closing <= 0) return null;
   const appear = shape.atMs > 0 ? spring({ frame: frame - msToFrame(shape.atMs, fps), fps, config: STAGE_SPRINGS[stageMotionOf(style)].appear }) : 1;
   const cx = shape.x * width;
   const cy = shape.y * height;
@@ -138,7 +139,7 @@ const Shape: FC<{ shape: StageShape }> = ({ shape }) => {
   const sw = (shape.strokeWidth ?? 6) * u;
   return (
     <svg width={width} height={height} style={{ position: 'absolute', left: 0, top: 0, overflow: 'visible', zIndex: shape.zIndex, filter: shadow(u, false) }}>
-      <g transform={`translate(${cx} ${cy}) rotate(${+rot.toFixed(3)}) scale(${+appear.toFixed(5)}) translate(${-cx} ${-cy})`}>
+      <g transform={`translate(${cx} ${cy}) rotate(${+rot.toFixed(3)}) scale(${+(appear * closing).toFixed(5)}) translate(${-cx} ${-cy})`}>
         <ShapeBody shape={shape} cx={cx} cy={cy} w={shape.w * width} h={shape.h * height} sw={sw} frameW={width} frameH={height} />
       </g>
     </svg>
@@ -147,7 +148,7 @@ const Shape: FC<{ shape: StageShape }> = ({ shape }) => {
 
 // ── Actors ───────────────────────────────────────────────────────────────────
 
-const Actor: FC<{ actor: StageActor; seed: string; filter?: string }> = ({ actor, seed, filter }) => {
+const Actor: FC<{ actor: StageActor; sway: string; startMs: number; filter?: string }> = ({ actor, sway, startMs, filter }) => {
   const { frame, fps, ms } = useSceneMs();
   const { width, height, u, style } = useTheme();
   const motion = stageMotionOf(style);
@@ -158,15 +159,15 @@ const Actor: FC<{ actor: StageActor; seed: string; filter?: string }> = ({ actor
   const footX = actor.x * width;
   const footY = actor.y * height;
   const scale = moving.scale;
-  const bob = actorBob(actor, ms, random(`${seed}:${actor.id}:phase`) * Math.PI * 2, motion);
-  const squash = poseSquash(actor.poses, ms, motion);
+  // Their sway is the person's own, on the video's clock (KI-983): it runs on through a cut within a place.
+  const body = actorBodyAt(actor, ms, random(`sway:${sway}`) * Math.PI * 2, motion, startMs + ms);
   const pose = actor.poses[poseIndexAt(actor.poses, ms)]!;
   // The way it faces now: its flip, turned round at each of its turns so far (KI-740).
   const flip = facingAt(actor, ms);
   // The pose moved sideways so the head stays where the first pose had it (KI-735), mirrored with the actor.
   const shift = poseShiftOf(pose, h, flip);
   const left = footX + shift + moving.dx;
-  const top = footY + moving.dy - (hopLift(actor.hops, ms, motion) + bob.lift) * h;
+  const top = footY + moving.dy - body.lift * h;
   // One head size whatever the pose does (STAGE-1): a seated or crouching pose is drawn smaller, its feet where they were.
   const ph = h * (pose.scale ?? 1);
   return (
@@ -177,7 +178,7 @@ const Actor: FC<{ actor: StageActor; seed: string; filter?: string }> = ({ actor
         top,
         height: ph,
         zIndex: actor.zIndex,
-        transform: `translate(-50%, -100%) rotate(${+bob.tilt.toFixed(3)}deg) scale(${+(scale * squash).toFixed(5)}, ${+(scale / squash).toFixed(5)})`,
+        transform: `translate(-50%, -100%) rotate(${+body.tilt.toFixed(3)}deg) scale(${+(scale * body.wide).toFixed(5)}, ${+(scale * body.tall).toFixed(5)})`,
         transformOrigin: '50% 100%',
         // The set's light on the person (and their name tag), as on the whole cast.
         ...(filter ? { filter } : {}),
@@ -221,13 +222,19 @@ const Prop: FC<{ prop: StageProp; shapes: readonly StageShape[]; filter?: string
   let x = st.x * width;
   let y = st.y * height - st.lift * u - st.bounce * h * st.scale;
   let rotation = st.rotation;
+  let closing = 1;
   const host = prop.attachTo !== undefined ? shapes.find((s) => s.id === prop.attachTo) : undefined;
   if (!ridesShownAt(host, ms)) return null;
   if (host) {
     const r = rotationAt(host.rotationKeys, ms);
     ({ x, y } = turnAbout(x, y, host.x * width, host.y * height, r));
     rotation += r;
+    // It shrinks away with its shape, toward the shape's middle (KI-983).
+    closing = closingAt(host, ms);
+    x = host.x * width + (x - host.x * width) * closing;
+    y = host.y * height + (y - host.y * height) * closing;
   }
+  const drawn = st.scale * closing;
   return (
     <Img
       src={assetSrc(prop.sprite)}
@@ -238,7 +245,7 @@ const Prop: FC<{ prop: StageProp; shapes: readonly StageShape[]; filter?: string
         height: h,
         zIndex: prop.zIndex,
         // Mirrored where it is drawn facing the other way than it flies (KI-802), turned round at each of its turns.
-        transform: `translate(-50%, -50%) rotate(${+rotation.toFixed(3)}deg) scale(${+(st.scale * st.squash * (propMirroredAt(prop, ms) ? -1 : 1)).toFixed(5)}, ${+(st.scale / st.squash).toFixed(5)})`,
+        transform: `translate(-50%, -50%) rotate(${+rotation.toFixed(3)}deg) scale(${+(drawn * st.squash * (propMirroredAt(prop, ms) ? -1 : 1)).toFixed(5)}, ${+(drawn / st.squash).toFixed(5)})`,
         // A piece of the set (cut from it) casts no shadow, or its cut edges would show on the set; its filter is the
         // set's grade (KI-787). Anything else casts its shadow, then takes the cast's light.
         filter: (prop.piece ? filter : [shadow(u, false), filter].filter(Boolean).join(' ')) || undefined,
@@ -252,10 +259,10 @@ const Prop: FC<{ prop: StageProp; shapes: readonly StageShape[]; filter?: string
 const Pop: FC<{ pop: StagePop }> = ({ pop }) => {
   const { frame, fps, ms } = useSceneMs();
   const { width, height, u, style } = useTheme();
-  if (ms < pop.atMs || (pop.untilMs !== undefined && ms > pop.untilMs + POP_OUT_MS)) return null;
+  const out = closingAt(pop, ms);
+  if (out <= 0) return null;
   const motion = stageMotionOf(style);
   const k = spring({ frame: frame - msToFrame(pop.atMs, fps), fps, config: STAGE_SPRINGS[motion].pop });
-  const out = pop.untilMs !== undefined && ms > pop.untilMs ? 1 - (ms - pop.untilMs) / POP_OUT_MS : 1;
   const size = pop.size * u;
   return (
     <div
@@ -282,7 +289,8 @@ const Pop: FC<{ pop: StagePop }> = ({ pop }) => {
 
 // ── Scene ────────────────────────────────────────────────────────────────────
 
-export const StageScene: FC<{ params: RenderStageParams; seed: string }> = ({ params, seed }) => {
+/** `seed` names the scene (its filters, its effects); `startMs`: where it starts on the video's clock (people sway on it). */
+export const StageScene: FC<{ params: RenderStageParams; seed: string; startMs: number }> = ({ params, seed, startMs }) => {
   const { ms } = useSceneMs();
   const { width, height } = useTheme();
   const sprites = useMemo(
@@ -345,7 +353,7 @@ export const StageScene: FC<{ params: RenderStageParams; seed: string }> = ({ pa
             {/* was: it sits where its actors would (above the shapes, under the pops). */}
             <div style={{ position: 'absolute', inset: 0, ...(castFilter ? { zIndex: 10 } : {}) }}>
               {params.actors.map((a) => (
-                <Actor key={a.id} actor={a} seed={seed} {...(castFilter ? { filter: castFilter } : {})} />
+                <Actor key={a.id} actor={a} sway={swayKeyOf(a, params.actors)} startMs={startMs} {...(castFilter ? { filter: castFilter } : {})} />
               ))}
               {params.props.map((p) => {
                 const filter = p.piece ? pieceFilter : castFilter || undefined;

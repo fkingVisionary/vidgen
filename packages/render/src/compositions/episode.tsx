@@ -19,7 +19,8 @@ import { boundaryShade, type SceneTiming, sceneOpacity, sceneTimings, specFrames
 import { TimelineScene } from './timeline.tsx';
 import { TitleFlashScene } from './title-flash.tsx';
 
-const SceneBody: FC<{ scene: RenderScene }> = ({ scene }) => {
+/** A scene of its template. `startMs`: where its first frame is on the video's clock (a stage's people sway on it). */
+const SceneBody: FC<{ scene: RenderScene; startMs: number }> = ({ scene, startMs }) => {
   switch (scene.template) {
     case 'painted':
       return <PaintedScene params={scene.params} seed={scene.id} />;
@@ -34,7 +35,7 @@ const SceneBody: FC<{ scene: RenderScene }> = ({ scene }) => {
     case 'motion':
       return <MotionScene params={scene.params} />;
     case 'stage':
-      return <StageScene params={scene.params} seed={scene.id} />;
+      return <StageScene params={scene.params} seed={scene.id} startMs={startMs} />;
     case 'presenter':
       return <PresenterScene params={scene.params} />;
     case 'clip':
@@ -99,7 +100,7 @@ export const Episode: FC<RenderSpec> = (spec) => {
               <Sequence key={scene.id} name={scene.id} from={timing.from} durationInFrames={timing.durationInFrames}>
                 <SceneFramesProvider value={timing.durationInFrames}>
                   <Transition timing={timing}>
-                    <SceneBody scene={lift ? withoutLabel(scene) : scene} />
+                    <SceneBody scene={lift ? withoutLabel(scene) : scene} startMs={(timing.from * 1000) / spec.fps} />
                   </Transition>
                 </SceneFramesProvider>
               </Sequence>

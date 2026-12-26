@@ -127,11 +127,13 @@ describe('the gate', () => {
     expect(rigMotion(speech, FRAMES, FPS)).toEqual(rigMotion(speech, FRAMES, FPS, PRESENTER_MOTION));
   });
 
-  it('a blink of 0 changes no face, and the presenter scenes never pass one', () => {
+  it('a blink of 0 changes no face, and a presenter scene has one only where its spec asks for it (KI-983)', () => {
     for (const e of PRESENTER_EXPRESSIONS) expect(eyesTransform(rig.faces[e].group, 0)).toBeUndefined();
     const presenter = readFileSync(fileURLToPath(new URL('./presenter.tsx', import.meta.url)), 'utf8');
-    // Only the narrator overlay draws a blink: the presenter scene's <Mascot> has no blink prop.
-    expect(presenter.match(/<Mascot [^>]*\/>/g)!.every((m) => !m.includes('blink'))).toBe(true);
+    // Without the flag the presenter scene's list of blinks is empty, and an empty list is a blink of 0 at every frame.
+    expect(presenter).toContain('params.blink ? presenterBlinks(tl) : []');
+    expect(presenter.match(/<Mascot [^>]*\/>/g)).toEqual([expect.stringContaining('blink={blinkAt({ blinks }, frame)}')]);
+    for (const f of [0, 1, 42, 9000]) expect(blinkAt({ blinks: [] }, f)).toBe(0);
   });
 });
 

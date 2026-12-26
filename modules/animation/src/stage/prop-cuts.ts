@@ -74,7 +74,7 @@ function thingWords(name: string): string[] {
 /** Words of where someone is, or which way they look, go or point: the thing a pose names next is not in their hands (KI-810). */
 const PLACING = new Set('at to toward towards into onto on in inside outside behind beside by near past through across around against under beneath below above over off from for along beyond upon'.split(' '));
 /** Doing words whose thing is looked at, pointed at, or gone onto or into, not held ("watching the helicopter", "climbing the ladder"). */
-const NOT_IN_HAND = new Set(
+export const NOT_IN_HAND: ReadonlySet<string> = new Set(
   'look looks looking point points pointing stare stares staring peer peering glance glancing gaze gazing eyeing watching gesturing nodding guarding admiring climb climbing riding driving boarding entering approaching kicking jumping facing mounting straddling'.split(' '),
 );
 /** Doing words whose thing is in hand ("hold the tray", "grab the bag"); any other word ending in -ing is another doing word too. */
@@ -120,6 +120,52 @@ const sameThing = (a: string, b: string) => {
 
 /** Whether a pose's drawing is named for the thing in their hands (`thing`: a prop's thing words; heldWords, KI-810). */
 const holding = (pose: string, thing: readonly string[]) => heldWords(nameOf(pose)).some((w) => thing.some((t) => sameThing(w, t)));
+
+/** The words of NOT_IN_HAND of someone on, up or by a thing, or with none: they do not say which way it is. */
+const NO_WAY = new Set('nodding guarding climb climbing riding driving jumping mounting straddling'.split(' '));
+/** The words of someone turned to a thing: looking at it, pointing to it, reaching for it, showing it (KI-983). */
+const TURNED_TO = new Set([
+  ...[...NOT_IN_HAND].filter((w) => !NO_WAY.has(w)),
+  ...'tap taps tapping reach reaches reaching show shows showing present presents presenting'.split(' '),
+]);
+/** After one of those: they look about them, or behind them, not at the thing before them. */
+const ABOUT_THEM = new Set('about around round away back'.split(' '));
+/** After one of those: what follows is in their hands, not what they are turned to ("pointing-with-stick")... */
+const IN_THEIR_HANDS = new Set('with holding carrying gripping clutching'.split(' '));
+/** ...until one of these ("pointing-with-stick-at-map"). */
+const TOWARDS = new Set('at to toward towards'.split(' '));
+/**
+ * After one of those: words that name nothing they are turned to, nor another way than before them ("up", "left" and
+ * "side" do say another way). Any word not here is taken for a name: read as one, a word for how they look ("deflated")
+ * only leaves them facing the group, and a name read as no name turned them away from whom they point at.
+ */
+const NAMES_NOTHING = new Set(
+  'a an the on it this that these those something thing things down out ahead forward forwards'
+    .concat(' quietly closely carefully calmly nervously angrily sadly proudly')
+    .split(' '),
+);
+
+/**
+ * Whether a pose's drawing is named for someone turned to a thing (KI-983: "pointing", "tapping-domino", not
+ * "looking-around"), or null. `names`: whether it names a prop of the scene as that thing ("pointing-at-sacks" and the
+ * sacks); `open`: it names nothing at all ("pointing", "looking-down"), so what it is turned to is anyone's guess.
+ */
+export function turnedTo(pose: string): { names: (prop: string) => boolean; open: boolean } | null {
+  const words = nameOf(pose).split(/[^a-z]+/).filter((w) => w.length > 1);
+  const at = words.findIndex((w) => TURNED_TO.has(w));
+  const after = words.slice(at + 1);
+  if (at < 0 || after.some((w) => ABOUT_THEM.has(w))) return null;
+  let inHand = false;
+  const told = after.filter((w) => {
+    if (IN_THEIR_HANDS.has(w)) inHand = true;
+    else if (TOWARDS.has(w) || TURNED_TO.has(w)) inHand = false;
+    else return !inHand && !NAMES_NOTHING.has(w);
+    return false;
+  });
+  const things = told.filter((w) => w.length > 2);
+  const names = (prop: string) => thingWords(nameOf(prop)).some((t) => things.some((w) => sameThing(w, t)));
+  return { names, open: !told.length };
+}
 
 /**
  * Whether a pose's drawing has in hand a large thing the shot shows standing (KI-843): the thing drawn twice, once at

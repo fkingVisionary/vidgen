@@ -6,7 +6,7 @@ import { clearedOut, dangerAsBuilt, dangerSafe, walksPastDanger, dangerZones, fa
 import { breaths, moveSize, moveSpan, openingKeepsPace, paceFaults, paceMs, steadyCamera, wobbles, type PaceLeft } from './camera-pace.ts';
 import { captionHits, clearCaptionBand } from './captions.ts';
 import { facesClear, peopleRank, rankLess, underMoments } from './captions-camera.ts';
-import { MAX_CUTAWAYS, backAtCuts, lastShotsOf, newAtCuts, popsAway, popsIn } from './continuity.ts';
+import { MAX_CUTAWAYS, MOVE_MIN, backAtCuts, lastShotsOf, newAtCuts, popsAway, popsIn } from './continuity.ts';
 import { keepEdges, setThings } from './edges.ts';
 import { aloftAt, flightsDecided, flightsKept, flightsWholeAt, flyProps, landingsOf, loseFlights, pulledBack, stagesFlight, staysDown, wideForFlight, type Flight, type FlightWas, type FlightsLost } from './flight.ts';
 import { floorNamed, onFloor, restsInPicture, surfacesAt } from './floors.ts';
@@ -15,7 +15,7 @@ import { ensureMotion, finalizeStage, heldWorseAt, keepActorsInFrame, poseShift,
 import { posesAtCuts, posesHeld, sameHands } from './pose-pace.ts';
 import { markHeld, thingName } from './framed.ts';
 import { clearNarratorZone, cornerFrames, walkCornerFrames, walksPastCorner, type ClearedCorner, type CornerAside } from './narrator.ts';
-import { SEATED_POSE, alreadyHere, blockingAfter, copiesNew, faceTheAction, facingAfter, heldAtCut, keepBlocking, keepFacing, keepPosing, keepSizes, leaveAfterCut, leaveBeforeCut, movedHere, personOf, personOfSprite, posesAhead, posingAfter, sizingAfter, standWhereNeeded, standingAfter, standingByPlaceAfter, standingIn, paintedVehicles, vehicleInPicture, vehiclesThatFit, noPopAways, noPopIns, passedAcross, walkBackOn, walkOffSides, waysClear, type Blocking, type ComeOnOpts, type Facing, type PlacesOf, type Posing, type Sizing, type Spots, type StandingByPlace } from './places.ts';
+import { SEATED_POSE, alreadyHere, blockingAfter, copiesNew, faceTheAction, facedInTheEnd, facingAfter, facingThings, heldAtCut, keepBlocking, keepFacing, keepPosing, keepSizes, leaveAfterCut, leaveBeforeCut, movedHere, personOf, personOfSprite, posesAhead, posingAfter, sizingAfter, standWhereNeeded, standingAfter, standingByPlaceAfter, standingIn, paintedVehicles, vehicleInPicture, vehiclesThatFit, noPopAways, noPopIns, passedAcross, walkBackOn, walkOffSides, waysClear, type Blocking, type ComeOnOpts, type Facing, type PlacesOf, type Posing, type Sizing, type Spots, type FacedThings, type StandingByPlace, type Toward } from './places.ts';
 import { placeOfSet } from './place.ts';
 import type { PlannedScene } from './plan.ts';
 import { basePathOf, headPlaceOf, withHeadsKept, withPoseScales, withoutOffModel, type HeadShape, type PoseHead } from './pose-scale.ts';
@@ -27,7 +27,7 @@ import type { EdgeField } from './tangents.ts';
 import type { SpecScene } from './spec.ts';
 import { largeApart, largeClear, type LargeProps } from './scale.ts';
 import { copiesApart } from './copies.ts';
-import { seatedThrough } from './seated.ts';
+import { seatedThrough, withSeats } from './seated.ts';
 import { SAME_SPOT, holdsStanding, objectsBefore, objectsKept, objectsLeft, restedWhereBuilt, restingBefore, stillThere, thingItself, type Away, type LeftObject } from './prop-cuts.ts';
 import { FLOOR_Y, FRAME_ASPECT, flies, picturesIn } from './rules.ts';
 import { PEOPLE_MIN_SHARE, presentShare } from './staging.ts';
@@ -262,15 +262,10 @@ export function buildScenes(a: {
   const first = storyBuilt(a, NO_SHOTS);
   if (!first.refaced.size) return first.built;
   const headAt = a.poseHead ? headPlaceOf(a.poseHead) : undefined;
-  // The shots any of these builds has another play of than the one built. Two builds are read over the plays of both:
-  // one that lacks a play the other has shows that shot as built, and that is what its play is held against.
-  const playsOf = (...bs: BuiltScenes[]) => [...new Set(bs.flatMap((b) => [...(b.asides?.keys() ?? [])]))];
   const shown = (b: BuiltScenes, plays: readonly string[]) => popsShown(b, plays, headAt, a.seated);
   let cur = first;
   if (!shown(first.built, playsOf(first.built)).size) return first.built;
   const plain = storyBuilt(a, 'all');
-  // A shot's place (its own id where its set shows none: it gives way alone).
-  const placeIn = (b: BuiltScenes, id: string): string => ((x) => (x?.template === 'stage' ? placeOfSet((x.params as RenderStageParams).set) : null) ?? id)(b.final.find((s) => s.id === id));
   const said = (f: { up: string[]; away: string[] }) => [...(f.up.length ? [`pop up from nothing in ${f.up.join(', ')}`] : []), ...(f.away.length ? [`shrink away to nothing in ${f.away.join(', ')}`] : [])].join(' and someone ');
   // The shots the pass gave way in, each with its note, and every shot some build of the story had re-framed.
   const gave = new Map<string, string>();
@@ -334,6 +329,14 @@ const NO_SHOTS: ReadonlySet<string> = new Set();
  * the pass is the one shown: once in the shots that had someone pop, once more in every shot of their place.
  */
 const GIVE_WAY_ROUNDS = 2;
+
+/**
+ * The shots any of these builds has another play of than the one built. Two builds are read over the plays of both:
+ * one that lacks a play the other has shows that shot as built, and that is what its play is held against.
+ */
+const playsOf = (...bs: BuiltScenes[]) => [...new Set(bs.flatMap((b) => [...(b.asides?.keys() ?? [])]))];
+/** A shot's place (its own id where its set shows none: it gives way alone). */
+const placeIn = (b: BuiltScenes, id: string): string => ((x) => (x?.template === 'stage' ? placeOfSet((x.params as RenderStageParams).set) : null) ?? id)(b.final.find((s) => s.id === id));
 
 /**
  * Who a viewer is shown popping up from nothing or shrinking away to nothing (KI-894), as the continuity check reports
@@ -401,8 +404,86 @@ function storyBuilt(a: Parameters<typeof buildScenes>[0], facesOff: FacesOff): {
     spots = more;
     run = next;
   }
-  return { built: run.built, refaced };
+  // Whoever looks at a thing or points to it was faced to where it was staged, and the captions, the narrator's corner
+  // or the place's next shot may have moved it to their other side since (KI-983): the story is built again with them
+  // facing where it came to lie, as long as fewer of them then have it at their back (or as many do, and fewer face by
+  // where it no longer lies). A place where that has someone pop up, shrink away or move at a cut, the worse faults,
+  // keeps its people as they were.
+  let told: Told = new Map();
+  const keeps = new Set<string>();
+  for (let pass = 0; pass < FACING_PASSES; pass++) {
+    const wrong = () => [...run.told].filter(([id]) => !keeps.has(placeIn(run.built, id)));
+    const facing = (): Told => new Map([...told, ...wrong()]);
+    const again = () => {
+      const next = buildPass(m, spots, facesOff, facing());
+      for (const id of next.refaced) refaced.add(id);
+      return next;
+    };
+    if (!wrong().length) break;
+    let next = again();
+    const costs = costlier(run, next, a);
+    if (costs.size) {
+      for (const place of costs) keeps.add(place);
+      if (!wrong().length) break;
+      next = again();
+      if (costlier(run, next, a).size) break;
+    }
+    if (next.back > run.back || (next.back === run.back && next.astray >= run.astray)) break;
+    told = facing();
+    run = next;
+  }
+  return { built: seatsMarked(run.built, a.seated), refaced };
 }
+
+/** What one build of the story found (buildPass). */
+type Pass = ReturnType<typeof buildPass>;
+
+/**
+ * The places where the story as built `now` has more people pop up from nothing or shrink away to nothing than as it
+ * `was` (KI-894), or moves people at its cuts by more than the continuity check lets pass (KI-774).
+ */
+function costlier(was: Pass, now: Pass, a: Pick<Parameters<typeof buildScenes>[0], 'poseHead' | 'seated'>): Set<string> {
+  const headAt = a.poseHead ? headPlaceOf(a.poseHead) : undefined;
+  const plays = playsOf(was.built, now.built);
+  const popsAt = (b: BuiltScenes) => {
+    const out = new Map<string, number>();
+    for (const p of popsShown(b, plays, headAt, a.seated).values()) out.set(placeIn(b, p.id), (out.get(placeIn(b, p.id)) ?? 0) + p.n);
+    return out;
+  };
+  const more = (x: ReadonlyMap<string, number>, y: ReadonlyMap<string, number>, by: number) => [...y].flatMap(([place, n]) => (n - (x.get(place) ?? 0) > by ? [place] : []));
+  return new Set([...more(popsAt(was.built), popsAt(now.built), 0), ...more(was.jumpsAt, now.jumpsAt, MOVE_MIN)]);
+}
+
+/**
+ * A story as built, each pose drawn on a seat marked for the renderer (KI-983, withSeats), in every play of a shot.
+ * Last of all: the steps before it make poses of their own, and tell a changed person by the object they are.
+ */
+function seatsMarked(b: BuiltScenes, seated: ((sprite: string) => boolean) | undefined): BuiltScenes {
+  if (!seated) return b;
+  // A shot's params are held in several places at once (its corner's too): each stays one object.
+  const done = new Map<RenderStageParams, RenderStageParams>();
+  const mark = (p: RenderStageParams): RenderStageParams => {
+    const now = done.get(p) ?? withSeats(p, seated);
+    done.set(p, now);
+    return now;
+  };
+  const on = <T extends { params: RenderStageParams }>(x: T): T => ({ ...x, params: mark(x.params) });
+  const aside = (y: CornerAside): CornerAside => ({ ...on(y), ...(y.next ? { next: on(y.next) } : {}), ...(y.stay ? { stay: on(y.stay) } : {}) });
+  return {
+    ...b,
+    final: b.final.map((x) => (x.template === 'stage' ? { ...x, params: mark(x.params as RenderStageParams) } : x)),
+    ...(b.corners ? { corners: new Map([...b.corners].map(([id, c]) => [id, on(c)] as const)) } : {}),
+    ...(b.asides ? { asides: new Map([...b.asides].map(([id, y]) => [id, aside(y)] as const)) } : {}),
+  };
+}
+
+/** By a shot's id, what each of its people faces in place of the group, where the things lie as built (KI-983). */
+type Told = ReadonlyMap<string, ReadonlyMap<string, Toward>>;
+/**
+ * How many times at most storyBuilt reads the things people look at again where they came to lie, to face people to them
+ * (KI-983): one more build of the story each time, two where a place has to keep its people as they were.
+ */
+const FACING_PASSES = 2;
 
 /** How many times at most buildScenes builds the story to stand people where a later shot needs them (KI-774). */
 const SPOT_PASSES = 3;
@@ -539,12 +620,19 @@ function seatedKept<T extends { params: RenderStageParams; notes: string[] }>(wa
  * person → their head there, the first shot to move them deciding) and by how much in all (`jumps`, a share of the
  * frame's width). With `facesOff` (KI-894, internal: buildScenes' whole-story guard), the camera's captions pass is
  * left out of those shots; `refaced`: the shots whose re-framing for the captions this build kept, by their ids.
+ * With `told` (KI-983), whoever looks at a thing in those shots faces it where the last build found it to lie in the
+ * end; `told` of the result: the same of this one, for each shot whose people it would face otherwise, how many they
+ * are (`astray`), and how many people have such a thing at their back (`back`).
  */
-function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots, facesOff: FacesOff = NO_SHOTS): { built: BuiltScenes; needs: Map<string, Map<string, number>>; jumps: number; refaced: string[] } {
+function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots, facesOff: FacesOff = NO_SHOTS, told: Told = new Map()): { built: BuiltScenes; needs: Map<string, Map<string, number>>; jumps: number; jumpsAt: Map<string, number>; refaced: string[]; told: Told; astray: number; back: number } {
   const { has, maxHold, motion } = a;
   const needs = new Map<string, Map<string, number>>();
   let jumps = 0;
+  // ...and by place.
+  const jumpsAt = new Map<string, number>();
   const refaced: string[] = [];
+  // By shot, whom the things they look at or point to turned (KI-983).
+  const facedAt = new Map<string, FacedThings>();
   const stills: BuiltScenes['stills'] = [];
   const reports: BuiltScenes['reports'] = [];
   const fallbacks: BuiltScenes['fallbacks'] = [];
@@ -857,11 +945,11 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots, facesOff:
     const lit = { params: unflown.length ? { ...flying.params, props: flying.params.props.filter((y) => !unflown.includes(y)) } : flying.params };
     // No prop floats: each rests on a surface of its set, or lands on one (or leaves the frame).
     // On the floor of the set its people stand on (KI-781): its own floor line and the tables standing on it.
-    const settled = guarded(lit.params, 'settling the props', settleProps(lit.params, surfacesAt(a.surfaces, lit.params.set), a.grounded, a.large));
+    const settled = guarded(lit.params, 'settling the props', settleProps(lit.params, surfacesAt(a.surfaces, lit.params.set), a.grounded, a.large, a.spriteAspect));
     // The precheck: nothing hangs in mid-air over the place, nothing is larger than a prop can be.
     // Every camera key keeps the actors inside the frame, before and after the punch-ins (which zoom in).
     const where = surfacesAt(a.surfaces, lit.params.set);
-    const grounded = guarded(settled.params, 'the prop precheck', groundProps(settled.params, where, a.maxPropHeight, a.grounded, a.large));
+    const grounded = guarded(settled.params, 'the prop precheck', groundProps(settled.params, where, a.maxPropHeight, a.grounded, a.large, a.spriteAspect));
     if (grounded.notes.length && grounded.params !== settled.params) {
       f.notes.push(...grounded.notes);
       caught.push({ id: x.id, shotKey: x.shotKey ?? null, notes: grounded.notes });
@@ -1203,9 +1291,21 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots, facesOff:
     // Everyone faces the action where they now stand, turning round where that changes (KI-740); each turn starts a
     // pose, whose head is kept in place (KI-735).
     // ...and anyone kept back from a danger faces it (THREAT-1, KI-835).
-    const turning = a.places ? faceTheAction(strode.params, sceneMs, hold, a.seated, facingDanger(strode.params, dangerHere)) : null;
+    // Someone looking at a thing, or pointing to it, faces it (KI-983), where the last build of the story found it to
+    // lie in the end, if it built this shot (`told`); a danger beside them wins.
+    const things = a.places ? (told.get(x.id) ?? facingThings(strode.params, a.about?.get(x.id), a.seated)) : new Map<string, Toward>();
+    const dangersAt = facingDanger(strode.params, dangerHere);
+    const faceWith = (toward: Map<string, Toward>) => faceTheAction(strode.params, sceneMs, hold, a.seated, toward);
+    const turning = a.places ? faceWith(new Map([...things, ...dangersAt])) : null;
     const turnedRaw = turning ? guarded(strode.params, 'facing the action', turning) : { params: strode.params, notes: [] };
     if (turning && turnedRaw.params === turning.params) f.notes.push(...turning.notes);
+    // Whom the thing turns another way than they would face without it. The note waits until everything lies where it
+    // will (below): the captions and the narrator's corner may still move the thing to their other side.
+    const byThings = things.size > 0 && turnedRaw.params === turning?.params;
+    const byGroup = byThings ? faceWith(dangersAt).params.actors : null;
+    const faces = (y: StageActor) => `${!!y.flip}:${y.turns ?? []}`;
+    const toThings = byGroup ? turnedRaw.params.actors.filter((y, k) => faces(y) !== faces(byGroup[k]!)) : [];
+    if (a.places) facedAt.set(x.id, { people: new Set(strode.params.actors.map((y) => y.id)), toward: things, turned: new Set(toThings.map((y) => y.id)), dangers: dangersAt });
     // A pose added since (standing up to walk off, a turn) keeps the head in place too...
     const headsKept = a.poseHead ? guarded(turnedRaw.params, 'keeping each head in place at a turn', { params: withHeadsKept(turnedRaw.params, a.poseHead) }).params : turnedRaw.params;
     // ...as far as the people beside them allow (KI-768): a turn swings the drawing under the head, which the spacing did
@@ -1425,7 +1525,9 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots, facesOff:
     if (a.places && here) {
       const remembered = blocking.get(here);
       for (const [who, head] of movedHere(m.params, remembered, hold, headAt)) {
-        jumps += Math.abs(head - remembered!.get(who)![0]!.head);
+        const by = Math.abs(head - remembered!.get(who)![0]!.head);
+        jumps += by;
+        jumpsAt.set(here, (jumpsAt.get(here) ?? 0) + by);
         const need = needs.get(here) ?? new Map<string, number>();
         if (!need.has(who)) need.set(who, head);
         needs.set(here, need);
@@ -2192,7 +2294,23 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots, facesOff:
       });
     }
   }
-  return { built: { final, stills, reports, fallbacks, notes: dressed.notes, caught, ...(corners ? { corners } : {}), ...(asides.size ? { asides } : {}), flights, ...(dangers.size ? { dangers } : {}), ...(maps.size ? { maps } : {}) }, needs, jumps, refaced };
+  // Everything lies where it will (KI-983): whom the things they look at or point to did turn, and who has one at their
+  // back all the same, by where it lies now; and the shots whose people would face otherwise by it.
+  const toldNext = new Map<string, ReadonlyMap<string, Toward>>();
+  let [astray, back] = [0, 0];
+  for (const x of final) {
+    const did = facedAt.get(x.id);
+    if (!did) continue;
+    const end = facedInTheEnd(x.params as RenderStageParams, x.endMs - x.startMs, did, a.about?.get(x.id), a.seated);
+    const notes = reports.find((r) => r.id === x.id)?.notes;
+    if (end.right.length) notes?.push(`${end.right.length} person(s) face the thing they look at or point to, not the group's middle (KI-983)`);
+    if (end.back.length) notes?.push(`${end.back.length} person(s) have their back to the thing they look at or point to (KI-983)`);
+    back += end.back.length;
+    if (!end.astray.length) continue;
+    astray += end.astray.length;
+    toldNext.set(x.id, end.toward);
+  }
+  return { built: { final, stills, reports, fallbacks, notes: dressed.notes, caught, ...(corners ? { corners } : {}), ...(asides.size ? { asides } : {}), flights, ...(dangers.size ? { dangers } : {}), ...(maps.size ? { maps } : {}) }, needs, jumps, jumpsAt, refaced, told: toldNext, astray, back };
 }
 
 /** How long the camera takes to move into a joined framing (KI-760), the calmer first; never faster than a snap. */

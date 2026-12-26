@@ -31,7 +31,9 @@ import { renderStills } from './render.ts';
  *  - without spec.narrator the frames are, pixel for pixel, the frames the
  *    renderer drew before the narrator existed: golden stills recorded at
  *    int-staging 6df1db8 (test/golden/narrator-off-*.png; UPDATE_GOLDEN=1
- *    rewrites them after an intended change of the look);
+ *    rewrites them after an intended change of the look), and again for
+ *    KI-983, which starts a person's sway where the person has it, not the
+ *    scene: with the scene's phase put back they matched pixel for pixel;
  *  - with it, every pixel he changes lies in his reserved corner
  *    (narratorZone), at rest, mid-slide and with his halo; he is drawn over
  *    the vignette and under the boundary's black; while he is away the scene

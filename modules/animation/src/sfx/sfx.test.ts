@@ -236,6 +236,19 @@ describe('the effects the mixer takes, and the checks', () => {
     expect(sfxChecks(early)[0]).toMatchObject({ ok: false, detail: "amb-1 over a section's first words (see the sfx levels report)" });
   });
 
+  it("'sfx' names the beds held down so far that they are hard to hear, and says where they are over a rest in the music (KI-983)", () => {
+    const [bed, spot] = levels().effects;
+    const info = (effects: EffectLevelReport['effects'], bus: Partial<EffectLevelReport['bus']> = {}) => sfxChecks({ ...base, levels: levels({ effects, bus: { ...levels().bus, ...bus } }) })[1]!;
+    const plain = '1 ambience bed(s) and 1 spot effect(s) in the mix (2 generated, 0 reused)';
+    // 27 under its aim under speech, 20 between: 20 under wherever it is loudest. It is information: the check still passes.
+    expect(info([{ ...bed!, speechRatioDb: 57, gapRatioDb: 38 }, spot!])).toEqual({ name: 'sfx', ok: true, detail: `${plain}; 1 ambience bed(s) may be hard to hear, more than 6 dB quieter than the aim: amb-1 by 20.0 dB` });
+    // Not one near its aim in the pauses, one only 6 dB under it, or a spot effect; a figure that was not measured does not count.
+    for (const e of [{ ...bed!, speechRatioDb: 57 }, { ...bed!, speechRatioDb: 36, gapRatioDb: 24 }, { ...bed!, speechRatioDb: null, gapRatioDb: null }]) expect(info([e, { ...spot!, peakRatioDb: 40 }]).detail).toBe(plain);
+    expect(info([{ ...bed!, speechRatioDb: null, gapRatioDb: 30 }]).detail).toContain('amb-1 by 12.0 dB');
+    expect(info([bed!, spot!], { restsBelowMusicDb: -30 }).detail).toBe(`${plain}; ambience up to 30.0 dB over the music where the music rests`);
+    expect(info([bed!, spot!], { restsBelowMusicDb: 2 }).detail).toBe(plain);
+  });
+
   it("'sfx' says what could not be had and never counts; a story without its sounds still passes 'sfx-levels'", () => {
     const none = { ...base, placed: [], beds: 0, spots: 0, generated: 0, levels: null, missing: [{ key: 'k', why: 'the provider failed: down' }, { key: 'j', why: 'the provider failed: down' }] };
     const [lv, info] = sfxChecks(none);

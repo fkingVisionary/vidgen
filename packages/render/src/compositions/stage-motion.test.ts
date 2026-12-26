@@ -1,4 +1,4 @@
-import { CARTOON_RENDER_STYLE, DEFAULT_RENDER_STYLE, type RenderStageParams, type StageCameraKey } from '@docengine/core';
+import { CARTOON_RENDER_STYLE, DEFAULT_RENDER_STYLE, type RenderStageParams, type StageActor, type StageCameraKey } from '@docengine/core';
 import { spring } from 'remotion';
 import { describe, expect, it } from 'vitest';
 import {
@@ -6,14 +6,15 @@ import {
   EXIT_DRAWN_SEC,
   FLIGHT_MOTION,
   actorBob,
+  actorBodyAt,
   WALK_RAMP_MS,
   actorMotionAt,
   actorXAt,
   castGradeOf,
   cameraAt,
+  closingAt,
   cameraTransform,
   hopLift,
-  isTalking,
   keyProgress,
   longestStillMs,
   mixColour,
@@ -33,9 +34,12 @@ import {
   entranceSpring,
   exitSpring,
   facingAt,
+  SHRINK_OUT_MS,
   STAGE_MOTION,
   STAGE_SPRINGS,
   stageMotionOf,
+  swayKeyOf,
+  talkAt,
   turnAbout,
   walkDoneAt,
 } from './stage-motion.ts';
@@ -79,12 +83,10 @@ describe('poses', () => {
     expect([facingAt({}, 5000), facingAt({ flip: true }, 0), facingAt({ flip: false, turns: [] }, 0)]).toEqual([false, true, false]);
   });
 
-  it('hops in an arc and talks inside its ranges', () => {
+  it('hops in an arc', () => {
     expect(hopLift([1000], 999)).toBe(0);
     close(hopLift([1000], 1000 + STAGE_MOTION.hopMs / 2), STAGE_MOTION.hopLift);
     expect(hopLift([1000], 1000 + STAGE_MOTION.hopMs)).toBe(0);
-    expect(isTalking([[100, 300]], 200)).toBe(true);
-    expect(isTalking([[100, 300]], 301)).toBe(false);
   });
 
   it('enters from beyond the frame edge on its side', () => {
@@ -97,6 +99,119 @@ describe('poses', () => {
     const t = sideOffset('top', 960, 1000, 500, 1920, 1080);
     expect(1000 + t.dy).toBeLessThan(0);
     expect(sideOffset('none', 1, 2, 3, 4, 5)).toEqual({ dx: 0, dy: 0 });
+  });
+});
+
+describe('the sway (KI-983)', () => {
+  const FRAME = 1000 / 30;
+  /** A person as tall as the staging draws one at 1080: 648 px; how far their head is from where a still one's would be (px). */
+  const H = 648;
+  const head = (b: { lift: number; tilt: number }) => ({ x: H * Math.sin((b.tilt * Math.PI) / 180), y: H * b.lift });
+  const apart = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.hypot(a.x - b.x, a.y - b.y);
+  const at = (who: string, id: string, x = 0.5) => ({ id, x, poses: [{ atMs: 0, sprite: `library/characters/${who}/standing-abc.png` }] });
+
+  it('grows into the talking one over a line and has died away as it ends', () => {
+    const talk = [[1000, 4000]] as const;
+    expect([0, 1000, 1000 + STAGE_MOTION.talkBlendMs, 2500, 4000 - STAGE_MOTION.talkBlendMs, 4000, 9000].map((ms) => talkAt(talk, ms))).toEqual([0, 0, 1, 1, 1, 0, 0]);
+    close(talkAt(talk, 1000 + STAGE_MOTION.talkBlendMs / 2), 0.5);
+    // A line shorter than the two ramps: half of it each, so it still peaks in its middle.
+    expect([1000, 1200, 1400].map((ms) => talkAt([[1000, 1400]], ms))).toEqual([0, 1, 0]);
+    expect(talkAt([], 500)).toBe(0);
+  });
+
+  it('a line that starts or ends moves a person less than a pixel more in that frame than their standing sway does', () => {
+    const switches = (blend: boolean) => {
+      let most = 0;
+      for (let start = 1000; start < 7000; start += 97) {
+        const talk: [number, number][] = [[start, start + 2000]];
+        for (const [quiet, loud] of [[start, start + FRAME], [start + 2000, start + 2000 - FRAME]] as const) {
+          // As it was: all of one sway up to the switch, all of the other from it.
+          const now = blend ? actorBob({ talk }, loud, 0.7) : { lift: Math.sin(loud / 73 + 0.7) * STAGE_MOTION.talkBob, tilt: Math.sin(loud / 110 + 0.7) * STAGE_MOTION.talkTilt };
+          const stood = actorBob({ talk: [] }, loud, 0.7);
+          expect(actorBob({ talk }, quiet, 0.7)).toEqual(actorBob({ talk: [] }, quiet, 0.7));
+          most = Math.max(most, apart(head(now), head(stood)));
+        }
+      }
+      return most;
+    };
+    expect(switches(true)).toBeLessThan(1);
+    // Without the blend the head jumped tens of pixels in the one frame.
+    expect(switches(false)).toBeGreaterThan(25);
+  });
+
+  it('runs on over a cut: the person\'s own, on the video\'s clock, whatever place in the list they have and whoever talked', () => {
+    // Shot A runs 12 000–15 000 ms of the video, shot B from there; the robber is second in one and first in the other.
+    const a = [at('young-man', 'a1', 0.3), at('robber', 'a2', 0.7)];
+    const b = [at('robber', 'a1', 0.4)];
+    expect(swayKeyOf(a[1]!, a)).toBe(swayKeyOf(b[0]!, b));
+    expect(swayKeyOf(a[0]!, a)).not.toBe(swayKeyOf(a[1]!, a));
+    const phase = 1.234;
+    for (const talk of [[], [[500, 3000]] as [number, number][]]) {
+      const last = actorBob({ talk }, 3000, phase, 'cartoon', 15_000);
+      const first = actorBob({ talk: [] }, 0, phase, 'cartoon', 15_000);
+      expect(apart(head(last), head(first))).toBeLessThan(0.001);
+      // The frame before and the frame after the cut are a step of a standing sway apart, no more.
+      const before = actorBob({ talk }, 3000 - FRAME, phase, 'cartoon', 15_000 - FRAME);
+      expect(apart(head(before), head(first))).toBeLessThan(2);
+    }
+  });
+
+  it('is told apart by who is drawn, and by the place from the left where one person is drawn twice', () => {
+    const two = [at('robber', 'a1', 0.8), at('robber', 'a2', 0.2)];
+    expect(two.map((x) => swayKeyOf(x, two))).toEqual(['robber:1', 'robber:0']);
+    // Two standing on one spot keep one each; a drawing outside the cast's folders goes by the actor's id.
+    const same = [at('robber', 'a1'), at('robber', 'a2')];
+    expect(new Set(same.map((x) => swayKeyOf(x, same))).size).toBe(2);
+    const plain = { id: 'a7', x: 0.5, poses: [{ atMs: 0, sprite: 'cast/crowd.png' }] };
+    expect(swayKeyOf(plain, [plain])).toBe('a7:0');
+  });
+});
+
+describe('someone who sits (KI-983)', () => {
+  const poses = (seated: boolean): StageActor['poses'] => [
+    { atMs: 0, sprite: 'library/characters/ana/sitting.png', ...(seated ? { seated: true } : {}) },
+    { atMs: 2600, sprite: 'library/characters/ana/sitting-laughing.png', ...(seated ? { seated: true } : {}) },
+  ];
+  const acting = { hops: [500, 1500], talk: [[400, 2400]] as [number, number][] };
+  const times = Array.from({ length: 200 }, (_, i) => i * 20);
+
+  it('never leaves the floor, never leans and never slides: seat and feet stay where they are', () => {
+    for (const ms of times) {
+      const b = actorBodyAt({ ...acting, poses: poses(true) }, ms, 0.9, 'cartoon', 40_000 + ms);
+      expect([b.lift, b.tilt, b.wide]).toEqual([0, 0, 1]);
+      // Only their height gives, about the foot: a press of 2 % on a hop, a breath under 1 % else.
+      expect(b.tall).toBeGreaterThan(1 - STAGE_MOTION.seatedGive - STAGE_MOTION.seatedTalk - 1e-9);
+      expect(b.tall).toBeLessThan(1 + STAGE_MOTION.seatedTalk + 1e-9);
+    }
+  });
+
+  it('is pressed down at the time of a hop, and of a change of drawing, and let up again', () => {
+    const still = { hops: [500], talk: [] as [number, number][], poses: poses(true) };
+    const tall = (ms: number) => actorBodyAt(still, ms, 0, 'cartoon', 0).tall;
+    expect(tall(499)).toBe(1);
+    close(tall(500 + STAGE_MOTION.hopMs / 2), 1 - STAGE_MOTION.seatedGive);
+    expect(tall(500 + STAGE_MOTION.hopMs)).toBe(1);
+    close(tall(2600 + STAGE_MOTION.squashMs / 2), 1 - STAGE_MOTION.seatedGive);
+    // A calm look holds everyone still.
+    expect(actorBodyAt(still, 500 + STAGE_MOTION.hopMs / 2, 0, 'calm')).toEqual({ lift: 0, tilt: 0, wide: 1, tall: 1 });
+  });
+
+  it('stands up to act as anyone does, from the drawing that is no longer on a seat', () => {
+    const rises = { hops: [3000], talk: [], poses: [...poses(true), { atMs: 2800, sprite: 'library/characters/ana/standing.png' }] };
+    expect(actorBodyAt(rises, 2799, 0.9).lift).toBe(0);
+    expect(actorBodyAt(rises, 3000 + STAGE_MOTION.hopMs / 2, 0.9).lift).toBeGreaterThan(STAGE_MOTION.hopLift - STAGE_MOTION.idleBob - 1e-9);
+  });
+
+  it('a pose without the mark (a story staged before it) hops, squashes and sways as before, on the clock and phase it is given', () => {
+    for (const ms of times) {
+      const actor = { ...acting, poses: poses(false) };
+      const bob = actorBob(actor, ms, 0.9);
+      const squash = poseSquash(actor.poses, ms);
+      expect(actorBodyAt(actor, ms, 0.9)).toEqual({ lift: hopLift(actor.hops, ms) + bob.lift, tilt: bob.tilt, wide: squash, tall: 1 / squash });
+    }
+    // Well inside a line, and well outside one, the two sways are the ones they always were.
+    expect(actorBob(acting, 1500, 0.9)).toEqual({ lift: Math.sin(1500 / 73 + 0.9) * STAGE_MOTION.talkBob, tilt: Math.sin(1500 / 110 + 0.9) * STAGE_MOTION.talkTilt });
+    expect(actorBob(acting, 3000, 0.9)).toEqual({ lift: Math.sin(3000 / 300 + 0.9) * STAGE_MOTION.idleBob, tilt: Math.sin(3000 / 767 + 0.9) * STAGE_MOTION.idleTilt });
   });
 });
 
@@ -514,9 +629,20 @@ describe('a calm stage (an illustrated look)', () => {
 });
 
 describe('what rides on a shape (KI-806)', () => {
-  it('is drawn only while its shape shows; riding on nothing, always', () => {
+  it('shrinks away over the time comic text always took, once its shape\'s time is over (KI-983)', () => {
+    const shape = { atMs: 1000, untilMs: 3000 };
+    expect([0, 999, 1000, 2000, 3000].map((ms) => closingAt(shape, ms))).toEqual([0, 0, 1, 1, 1]);
+    close(closingAt(shape, 3000 + SHRINK_OUT_MS / 2), 0.5);
+    expect([3000 + SHRINK_OUT_MS, 9000].map((ms) => closingAt(shape, ms))).toEqual([0, 0]);
+    // At 30 frames a second three frames are drawn smaller each time; one with no end never closes.
+    const frames = [100, 101, 102, 103, 104].map((f) => closingAt({ atMs: 0, untilMs: 100_000 / 30 }, (f * 1000) / 30));
+    expect(frames.map((x) => +x.toFixed(2))).toEqual([1, 0.72, 0.44, 0.17, 0]);
+    expect(closingAt({ atMs: 1000 }, 1e6)).toBe(1);
+  });
+
+  it('is drawn only while its shape shows, shrinking away with it; riding on nothing, always', () => {
     const host = { atMs: 1000, untilMs: 3000 };
-    expect([0, 999, 1000, 2000, 3000, 3001].map((ms) => ridesShownAt(host, ms))).toEqual([false, false, true, true, true, false]);
+    expect([0, 999, 1000, 2000, 3000, 3001, 3000 + SHRINK_OUT_MS].map((ms) => ridesShownAt(host, ms))).toEqual([false, false, true, true, true, true, false]);
     expect([0, 1000, 9000].map((ms) => ridesShownAt({ atMs: 1000 }, ms))).toEqual([false, true, true]);
     expect(ridesShownAt(undefined, 0)).toBe(true);
   });

@@ -10,7 +10,7 @@ import { createElement, type FC, Fragment, type ReactNode, useCallback, useEffec
 import { AbsoluteFill, cancelRender, continueRender, delayRender, Img, interpolate, spring, useCurrentFrame, useVideoConfig } from 'remotion';
 import { useImages } from './images.ts';
 import { LowerThird } from './lower-third.tsx';
-import { eyesTransform, shutEyes } from './narrator-motion.ts';
+import { blinkAt, blinksClearOf, blinkStarts, eyesTransform, shutEyes } from './narrator-motion.ts';
 import {
   buildMascotRig,
   type FaceLayer,
@@ -25,6 +25,7 @@ import {
   type PresenterTimeline,
   meanLuma,
   needsHalo,
+  rigChanges,
   type RigSquash,
   rigTransforms,
   type SvgNode,
@@ -382,6 +383,13 @@ const Sting: FC<{ kind: PresenterSting; logo: string; side: 'left' | 'right'; bo
 /** A stable id prefix for this scene's inline SVG (React ids carry characters an SVG reference would have to escape). */
 const useNamespace = () => `m${useId().replace(/[^A-Za-z0-9]/g, '')}-`;
 
+/**
+ * The frames the presenter's blinks start on in his scene (KI-983): the stories' narrator's rule, clear of his own
+ * changes of face and pose.
+ */
+export const presenterBlinks = (tl: Pick<PresenterTimeline, 'beats' | 'frames' | 'fps'>): number[] =>
+  blinksClearOf(blinkStarts(tl.frames, tl.fps), rigChanges(tl.beats, tl.frames), tl.fps);
+
 export const PresenterScene: FC<{ params: RenderPresenterParams }> = ({ params }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
@@ -393,6 +401,9 @@ export const PresenterScene: FC<{ params: RenderPresenterParams }> = ({ params }
   const ns = useNamespace();
   const levels = useMemo(() => decodeMouthLevels(params.mouth.levels), [params.mouth.levels]);
   const tl = useMemo(() => presenterTimeline(params.track, levels, frames, fps), [params.track, levels, frames, fps]);
+  // Between his changes his eyes never shut: through a long ending he stared (HOST-4). Without the flag they stay
+  // open, as before.
+  const blinks = useMemo(() => (params.blink ? presenterBlinks(tl) : []), [params.blink, tl]);
   const box = mascotBox(width, height, params.placement, params.scale);
   const behind = { x: box.left + FIGURE_BOX.x0 * box.unit, y: box.top + FIGURE_BOX.y0 * box.unit, w: (FIGURE_BOX.x1 - FIGURE_BOX.x0) * box.unit, h: (FIGURE_BOX.y1 - FIGURE_BOX.y0) * box.unit };
   const drawn = rig !== null && halo !== null;
@@ -405,7 +416,7 @@ export const PresenterScene: FC<{ params: RenderPresenterParams }> = ({ params }
   return (
     <AbsoluteFill>
       <Backdrop image={params.backdrop.image} darken={params.backdrop.darken} blurPx={params.backdrop.blurPx} behind={behind} onLuma={onLuma} />
-      {drawn && <Mascot rig={rig} tl={tl} frame={frame} box={box} ns={ns} halo={halo} />}
+      {drawn && <Mascot rig={rig} tl={tl} frame={frame} box={box} ns={ns} halo={halo} blink={blinkAt({ blinks }, frame)} />}
       {params.sting && params.logo && <Sting kind={params.sting} logo={params.logo} side={freeSide(params.placement, 'sting')} box={box} />}
       {lt && (
         <LowerThird

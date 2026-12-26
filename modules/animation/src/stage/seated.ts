@@ -237,3 +237,15 @@ export function seatedThrough<T extends { params: RenderStageParams; notes: stri
     }
   }
 }
+
+/**
+ * A scene with each pose drawn on a seat marked so for the renderer (KI-983): a chair is part of its drawing, and a hop
+ * or the talking sway moved it with its sitter. Any other pose carries no mark. The same scene where nothing changes.
+ */
+export function withSeats(p: RenderStageParams, seated: (sprite: string) => boolean): RenderStageParams {
+  const right = (pose: StagePose) => seated(pose.sprite) === !!pose.seated;
+  if (p.actors.every((a) => a.poses.every(right))) return p;
+  const marked = ({ seated: _was, ...pose }: StagePose): StagePose => ({ ...pose, ...(seated(pose.sprite) ? { seated: true } : {}) });
+  const actors = p.actors.map((a) => (a.poses.every(right) ? a : { ...a, poses: a.poses.map((x) => (right(x) ? x : marked(x))) }));
+  return { ...p, actors };
+}

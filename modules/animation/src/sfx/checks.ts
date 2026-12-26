@@ -103,6 +103,23 @@ const minOf = (xs: (number | null)[]) => {
   return f.length ? Math.min(...f) : null;
 };
 
+/** A bed more than this under its aim wherever it plays is named (KI-983): held down so far it is hard to hear. */
+const FAINT_BED_DB = 6;
+
+/**
+ * The ambience beds a viewer may not hear, each with how far under its aim it is where it comes nearest to it (KI-983;
+ * KI-327 for the beds: 'sfx-levels' fails an effect only for being too loud).
+ */
+function faintBeds(effects: EffectLevelReport['effects'], rule: ChannelSfx): string[] {
+  return effects.flatMap((e) => {
+    if (e.role !== 'ambience') return [];
+    const { underSpeechDbBelowVoice: words, betweenSpeechDbBelowVoice: pauses } = rule.ambience;
+    const short = (ratio: number | null, aim: number) => (ratio === null ? null : ratio - aim);
+    const under = minOf([short(e.speechRatioDb, words), short(e.gapRatioDb, pauses)]);
+    return under !== null && under > FAINT_BED_DB ? [`${e.id ?? e.index} by ${fmt(under)}`] : [];
+  });
+}
+
 /** The two checks of a render with sound effects. */
 /** The spot effects' measures: one figure for all (SW-030), or under speech and in a pause apart (SOUND-3, each its own target). */
 function spotMeasures(spot: EffectLevelReport['effects'], rule: ChannelSfx): string[] {
@@ -151,7 +168,13 @@ export function sfxChecks(r: Pick<SfxReport, 'rule' | 'placed' | 'beds' | 'spots
   const placed = `${r.beds} ambience bed(s) and ${r.spots} spot effect(s) in the mix (${r.generated} generated, ${r.reused} reused)${density}${meaning}`;
   const missing = r.missing.length ? `; ${r.missing.length} could not be had (${[...new Set(r.missing.map((m) => m.why))].slice(0, 3).join('; ')}): the story renders without them` : '';
   const without = r.mixedWithout ? `; mixed without them: ${r.mixedWithout}` : '';
-  const info: AnimationCheck = { name: 'sfx', ok: r.missing.length === 0 && !r.mixedWithout, detail: `${placed}${missing}${without}` };
+  const faint = l ? faintBeds(l.effects, r.rule) : [];
+  const quieter = `may be hard to hear, more than ${FAINT_BED_DB} dB quieter than the aim`;
+  const hard = faint.length ? `; ${faint.length} ambience bed(s) ${quieter}: ${faint.join(', ')}` : '';
+  const aboveRests = -(l?.bus.restsBelowMusicDb ?? 0);
+  const atRests = aboveRests > 0 ? `; ambience up to ${fmt(aboveRests)} over the music where the music rests` : '';
+  const detail = `${placed}${missing}${without}${hard}${atRests}`;
+  const info: AnimationCheck = { name: 'sfx', ok: r.missing.length === 0 && !r.mixedWithout, detail };
   return [levels, info];
 }
 
