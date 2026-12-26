@@ -11,6 +11,7 @@ import {
   statedFigures,
   statesPeriod,
   yearPeriods,
+  withoutSums,
   type StatedFigure,
 } from './text.ts';
 
@@ -67,7 +68,8 @@ export interface FigureCheck {
  *
  * KI-996: how a number is written is no reason to refuse it. A figure in digits also counts where the evidence says it
  * in words ("66" for "sixty-six men"), a range of years is its two years ("1860-72"), and a decade or a century counts
- * where the evidence has a year in it ("the 1850s", "19th-century" for 1855). Any other number stays unsupported.
+ * where the evidence has a year in it ("the 1850s", "19th-century" for 1855). Digits with a scale word count where the
+ * evidence has the same sum another way ("300 million" for "300,000,000"). Any other number stays unsupported.
  */
 export function checkFigures(texts: readonly string[], claimKeys: readonly string[], evidence: EvidenceBase, scope: EvidenceScope = {}): FigureCheck {
   const cited = evidence.figuresFor(claimKeys);
@@ -81,11 +83,27 @@ export function checkFigures(texts: readonly string[], claimKeys: readonly strin
   const stated = evidence.statedFor(claimKeys);
   const inDigits = (figure: string): StatedFigure => ({ figure, said: null, multiplier: null, step: 0 });
   const figures = scope.spoken ? statedFigures(rest) : extractFigures(rest).map(inDigits);
+  /** Sums that a claim the text does not cite states ("300 million"), by the number before their scale word. */
+  const sums = new Map<string, { figure: string; claimKeys: string[] }>();
+  const isStated = (sum: StatedFigure): boolean => {
+    if (figureSupport(sum, stated) === 3) return true;
+    const exact = evidence.claimsStating(sum, allowed).filter((k) => figureSupport(sum, evidence.statedFor([k])) === 3);
+    const [best] = strongestFirst(evidence, exact);
+    if (best !== undefined) sums.set(sum.multiplier!, { figure: sum.said!, claimKeys: [best] });
+    return best !== undefined;
+  };
+  // Asked only of a number that has no support of its own in digits, as such texts have always been read.
+  const left = scope.spoken ? null : new Set(extractFigures(withoutSums(rest, isStated)));
+  const refuse = (figure: string) => {
+    const sum = sums.get(figure);
+    if (!left || left.has(figure)) unsupported.push(figure);
+    else if (sum) links.push(sum);
+  };
   for (const f of figures) {
     // A figure in words or with a scale word is named as the script says it ("thirty-nine billion").
     const figure = f.said ?? f.figure;
     if (f.said === null && isYear(figure) && !scope.strictYears) {
-      if (!evidence.inDossier(figure) && evidence.claimsStating(f).length === 0) unsupported.push(figure);
+      if (!evidence.inDossier(figure) && evidence.claimsStating(f).length === 0) refuse(figure);
       continue;
     }
     if ((f.said === null && cited.has(figure)) || figureSupport(f, stated) > 0) continue;
@@ -93,7 +111,7 @@ export function checkFigures(texts: readonly string[], claimKeys: readonly strin
     const from = orderedKeys([...having, ...evidence.claimsStating(f, allowed)], evidence).filter((k) => !allowed || allowed.has(k));
     const others = strongestFirst(evidence, from).slice(0, MAX_AUTO_LINKS);
     if (others.length > 0) links.push({ figure, claimKeys: others });
-    else unsupported.push(figure);
+    else refuse(figure);
   }
   // When something was, not a fact of its own: any claim the text may use can say it, and none is linked for it.
   const datedBy = scope.strictYears && scope.linkFrom ? evidence.textFor([...claimKeys, ...scope.linkFrom]) : evidence.dossierText();

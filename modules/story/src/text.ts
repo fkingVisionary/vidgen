@@ -27,16 +27,23 @@ export function wordTokens(s: string): string[] {
 
 const NAME_PARTICLES = new Set(['van', 'de', 'der', 'den', 'von', 'la', 'le', 'du', 'di', 'da', 'het', 'ten', 'ter', 'of', 'the', 'and', 'jr', 'sr', 'st']);
 const NAME_TITLES = new Set(['sir', 'lord', 'lady', 'mr', 'mrs', 'dr', 'captain', 'mayor', 'burgomaster', 'widow', 'master']);
+/** Titles written short, with a full stop or without ("Sgt. Tilley", "Mrs Dunn"). */
+const SHORT_TITLES = (
+  'mr mrs ms dr mme mlle messrs prof rev fr hon gen col maj lt sgt cpl capt det insp supt cmdr adm gov sen'
+).split(' ');
 /**
  * Ranks and offices (KI-996). Many are surnames too, so each is a title only at the start of a name and only before
  * another word of it: "Colonel Winfield Scott" is Winfield Scott, "Martin Luther King" and "John Major" stay whole.
  */
-const LEADING_TITLES = new Set(
-  (
-    'general colonel major lieutenant sergeant admiral commander president governor senator king queen emperor ' +
-    'kaiser prince princess judge professor doctor miss ms detective inspector officer agent father sister saint'
+const LEADING_TITLES = new Set([
+  ...(
+    'general colonel major lieutenant sergeant corporal private admiral commander marshal president governor senator ' +
+    'minister chancellor secretary ambassador king queen emperor kaiser prince princess duke duchess earl count ' +
+    'countess baron baroness judge professor doctor miss madame mademoiselle monsieur chief superintendent detective ' +
+    'inspector constable sheriff officer agent father sister bishop cardinal pope saint'
   ).split(' '),
-);
+  ...SHORT_TITLES,
+]);
 /** Particles that may stand between a title and a surname ("General van der Berg"); "Prince of Wales" stays whole. */
 const SURNAME_PARTICLES = new Set(['van', 'de', 'der', 'den', 'von', 'la', 'le', 'du', 'di', 'da', 'het', 'ten', 'ter']);
 /** What ends the name of a place, where a rank is a word of the name ("King Street", "Queen Victoria Hospital"). */
@@ -59,8 +66,8 @@ function splitTitles(name: string): { titles: string[]; bare: string } {
   return { titles: words.slice(0, from).map((_, i) => word(i)), bare: words.slice(from).join(' ') };
 }
 
-/** Titles nobody is called by alone: "They miss the train" does not speak of Miss Dunn. */
-const NEVER_ALONE = new Set(['miss', 'ms', 'saint']);
+/** Titles that alone say something else, or nothing: "They miss the train" does not speak of Miss Dunn. */
+const NEVER_ALONE = new Set([...'miss saint count private chief'.split(' '), ...SHORT_TITLES]);
 
 /**
  * The ranks and offices before a name that a telling may call the person by alone: "the judge" is Judge Proefman. They
@@ -127,6 +134,8 @@ export class WordIndex {
   private readonly words: Set<string>;
   /** Longer words, for tolerant matching of early-modern spelling variants. */
   private readonly long: string[];
+  /** The words it writes with a capital, read when first asked for. */
+  private capitals: WordIndex | null = null;
 
   constructor(private readonly text: string) {
     this.words = new Set(wordTokens(text));
@@ -136,6 +145,12 @@ export class WordIndex {
   has(word: string): boolean {
     if (this.words.has(word)) return true;
     return word.length >= 5 && this.long.some((w) => withinOneEdit(w, word));
+  }
+
+  /** Is the word written with a capital somewhere, as a name is ("Baker", not "a baker")? */
+  names(word: string): boolean {
+    this.capitals ??= new WordIndex(rawWords(this.text).filter((w) => /^\p{Lu}/u.test(w)).join(' '));
+    return this.capitals.has(word);
   }
 
   /** A name of short words, as it is written (KI-996). */
@@ -491,6 +506,26 @@ export function statedFigures(text: string): StatedFigure[] {
   return readFigures(text, true).figures;
 }
 
+const SCALE = `(?:${[...SCALE_WORDS.keys()].join('|')})(?!\\p{L})`;
+/** The hyphens of a sum used as an adjective ("a three-hundred-million-yen theft"). */
+const SUM_HYPHENS = new RegExp(`(?<=[\\p{L}\\d])[-‐](?=${SCALE})|(?<=(?<!\\p{L})${SCALE})[-‐](?=\\p{L})`, 'giu');
+/** A text with its sums written open, so that their numbers can be read (KI-996). */
+const openSums = (text: string): string => text.replace(SUM_HYPHENS, ' ');
+
+/** A number in digits with its scale word ("300 million"). */
+const SUM_IN_DIGITS = new RegExp(`(?<![\\d.,])\\d[\\d.,]*(?:\\s+${SCALE})+`, 'giu');
+
+/**
+ * A text without the sums in digits and scale words that `states` accepts (KI-996): "300 million yen" is the evidence's
+ * "300,000,000 yen", and its 300 is no number of its own. Any other 300 of the text is left.
+ */
+export function withoutSums(text: string, states: (sum: StatedFigure) => boolean): string {
+  return openSums(text).replace(SUM_IN_DIGITS, (written) => {
+    const sum = statedFigures(written).find((f) => f.multiplier !== null);
+    return sum && states(sum) ? ' ' : written;
+  });
+}
+
 /** A number and a half of a scale, as evidence may write a sum ("one and a half million"): a script's "1.5 million". */
 const AND_A_HALF = new RegExp(`(?<![\\p{L}\\p{N}‐-])(${[...UNIT_WORDS.keys(), ...TEN_WORDS.keys()].join('|')}|\\d+)\\s+and\\s+a\\s+half\\s+(${[...SCALE_WORDS.keys()].join('|')})(?![\\p{L}\\p{N}])`, 'giu');
 
@@ -499,7 +534,7 @@ const AND_A_HALF = new RegExp(`(?<![\\p{L}\\p{N}‐-])(${[...UNIT_WORDS.keys(), 
  * narration's own exceptions (a number in "the nineteen nineties" or "a thousand times" stays a value it states).
  */
 export function figureEvidence(text: string): FigureEvidence {
-  const { figures, plain } = readFigures(text, false);
+  const { figures, plain } = readFigures(openSums(text), false);
   const halves = [...text.matchAll(AND_A_HALF)].map((m) => ((UNIT_WORDS.get(m[1]!.toLowerCase()) ?? TEN_WORDS.get(m[1]!.toLowerCase()) ?? Number(m[1])) + 0.5) * SCALE_WORDS.get(m[2]!.toLowerCase())!);
   // The small numbers too: "about ten" may round a 9.
   return { values: new Set([...figures.map((f) => Number(f.figure)), ...[...plain].map(Number), ...halves]), plain, scaled: new Set(figures.flatMap((f) => (f.multiplier === null ? [] : [f.multiplier]))) };
@@ -600,6 +635,9 @@ const NOT_NAMES = new Set([
   'mid', // "Mid-August 1859"
   ...['christmas', 'easter', 'lent', 'advent', 'pentecost', 'god', 'lord', 'christ', 'mass'],
   ...['i', 'you', 'your', 'yours', 'he', 'she', 'it', 'we', 'they', 'his', 'her', 'its', 'our', 'their', 'one', 'someone', 'somebody', 'everyone', 'everybody', 'anyone', 'nobody', 'no-one', 'each', 'all', 'both', 'many', 'most', 'few', 'some', 'others'],
+  ...'everything nothing something anything another neither either whoever who what which half time'.split(' '),
+  ...SHORT_TITLES, // the name after one of them is read by itself
+  ...['miss', 'madame', 'mademoiselle', 'monsieur'],
   ...['the', 'a', 'an', 'this', 'that', 'these', 'those', 'in', 'on', 'at', 'of', 'and', 'or', 'but', 'from', 'to', 'with'],
   ...['pov', 'vo', 'cgi', 'b-roll', 'ok'],
 ]);
@@ -634,26 +672,86 @@ function saysWhen(words: readonly string[], i: number): boolean {
 }
 
 /**
+ * First words of sentences that name nobody although a verb of PERSON_VERBS follows ("Panic runs through the village",
+ * "There stands the safe"): what cannot be counted needs no article, and a word of place may come first (KI-996).
+ */
+const ORDINARY_OPENERS = new Set(
+  (
+    'panic silence suspicion luck fear money crime word news rumour rumor gossip smoke water rain snow fog darkness ' +
+    'traffic business work life death history justice greed trouble doubt evidence police there here inside outside ' +
+    'nearby upstairs downstairs above below behind'
+  ).split(' '),
+);
+
+/** Words written short, with a full stop that ends no sentence. "No." is not one of them: "No. They run." is two. */
+const SHORT_FORMS = [...SHORT_TITLES, 'st', 'ste', 'mt'].map((w) => w[0]!.toUpperCase() + w.slice(1)).join('|');
+const SHORT_FORM = new RegExp(`(?<![\\p{L}\\p{N}])(${SHORT_FORMS})\\.(?=\\s)`, 'gu');
+/** An initial before a name ("J. Harker"), and the word before it. */
+const INITIAL = /(?:(\p{L}+)\s+)?(?<![\p{L}\p{N}.])\p{Lu}\.(?=\s+\p{Lu})/gu;
+/** Words a letter numbers: "Plan B. Run." is two sentences. */
+const LETTERED = new Set(
+  'plan option exhibit part step door gate platform team group grade type model class point side'.split(' '),
+);
+
+/**
+ * A text without the full stops of its short forms and initials (KI-996). Read as the end of a sentence, each hid the
+ * name after it, which then stood first, where a capital says nothing: "Mr. Fakerson", "St. Fakerton", "J. Fakerson".
+ */
+export function openShortForms(text: string): string {
+  return text
+    .replace(SHORT_FORM, '$1')
+    .replace(INITIAL, (all, before?: string) => (LETTERED.has(before?.toLowerCase() ?? '') ? all : all.slice(0, -1)));
+}
+
+/** Titles that so often begin the name of a place that they stay a part of it ("King's Cross", "Saint Martin"). */
+const PLACE_TITLES = new Set('king queen prince princess duke earl baron bishop saint'.split(' '));
+
+/** Words a text may use, and which of them are names (all of them, where that is not told). */
+export interface KnownWords {
+  has(word: string): boolean;
+  names?(word: string): boolean;
+}
+
+/**
+ * Is word `i` a rank or an office before a name the evidence knows ("Sergeant Tilley", "Judge Kate Dunn")? Then it
+ * names nobody of its own (KI-996). It is reported before an unknown name, or before one the evidence has only as a
+ * word ("Sergeant Baker", where it speaks of a baker), and in the name of a place it is a part ("General Hospital").
+ */
+function ranksKnownName(words: readonly string[], i: number, known: KnownWords): boolean {
+  const word = (at: number) => wordTokens(words[at] ?? '')[0] ?? '';
+  const isTitle = (at: number) => LEADING_TITLES.has(word(at)) || NAME_TITLES.has(word(at));
+  const isCapital = (at: number) => /^\p{Lu}/u.test(words[at] ?? '');
+  if (!isTitle(i) || PLACE_TITLES.has(word(i))) return false;
+  let at = i + 1;
+  while ((isCapital(at) && isTitle(at)) || SURNAME_PARTICLES.has(word(at))) at++;
+  const isName = known.names ? known.names(word(at)) : known.has(word(at));
+  if (!isCapital(at) || !isName || PERSON_VERBS.has(word(at))) return false;
+  for (let end = at; isCapital(end); end++) if (PLACE_ENDS.has(word(end))) return false;
+  return true;
+}
+
+/**
  * Proper nouns in a text that the evidence does not know. A capitalised word
  * is reported when the known words (the dossier, the declared cast) do not
  * contain it and it is not a calendar word, pronoun or film term; at the start
  * of a sentence only when it acts like a person (followed by a person verb or
- * preceded by a person cue), since sentences start with capitals anyway.
+ * preceded by a person cue), since sentences start with capitals anyway. The
+ * rank of a person the evidence knows is no name of its own.
  */
-export function unknownProperNouns(text: string, known: { has(word: string): boolean }): string[] {
+export function unknownProperNouns(text: string, known: KnownWords): string[] {
   const out = new Set<string>();
-  for (const s of sentences(text)) {
+  for (const s of sentences(openShortForms(text))) {
     const words = rawWords(s);
     words.forEach((w, i) => {
       if (!/^\p{Lu}/u.test(w)) return;
       const lower = wordTokens(w)[0];
       // A capital followed by digits is a reference (claim C014, unit S03, question Q2, cast F1), not a name.
       if (!lower || lower.length < 3 || NOT_NAMES.has(lower) || /^\d/.test(lower) || /^\p{Lu}\d+$/u.test(w) || known.has(lower)) return;
-      if (saysWhen(words, i)) return;
+      if (saysWhen(words, i) || ranksKnownName(words, i, known)) return;
       const next = words[i + 1]?.toLowerCase();
       const prev = words[i - 1]?.toLowerCase();
       const personLike = (next !== undefined && PERSON_VERBS.has(next)) || (prev !== undefined && PERSON_CUES.has(prev));
-      if (i === 0 && !personLike) return;
+      if (i === 0 && (!personLike || ORDINARY_OPENERS.has(lower))) return;
       out.add(w);
     });
   }
@@ -663,8 +761,15 @@ export function unknownProperNouns(text: string, known: { has(word: string): boo
 /** Words that make the next one a name in any title ("A Clerk Called Burgess"). */
 const NAMING_CUES = new Set(['named', 'called']);
 
+/** Verbs that make the word before them a person even in a title; those of "Luck Runs Out" and "Crime Pays" do not. */
+const ONLY_PEOPLE = new Set(
+  'robs bribes hires sues signs bids greets replies kisses hugs nods shrugs frowns'.split(' '),
+);
+
 /** Words Title Case leaves in small letters. */
-const TITLE_SMALL_WORDS = new Set('a an the and or but nor of in on at to for from by with as into onto over than via vs'.split(' '));
+export const TITLE_SMALL_WORDS: ReadonlySet<string> = new Set(
+  'a an the and or but nor of in on at to for from by with as into onto over than via vs'.split(' '),
+);
 
 /** First words after which a single word is a thing or a verb, no name ("The Skylight", "He Knew"). */
 const TITLE_OPENERS = new Set([
@@ -687,51 +792,39 @@ function titleStyle(words: readonly string[], ordinary: ReadonlySet<string>): 'T
   return words.length === 2 && TITLE_OPENERS.has(words[0]!.toLowerCase()) ? 'TITLE' : 'EITHER';
 }
 
-/** Words in -s after a noun that are no verb ("Boxes across the floor"). */
-const NOT_VERBS = new Set('as this its his us across always perhaps sometimes besides towards afterwards less plus thus'.split(' '));
-
-/**
- * First words of sentences that do something alone ("Fakerson opens the door"): a thing would have an article ("The
- * box opens"), and several things a verb without -s. What cannot be counted needs neither ("Silence falls"), so this
- * makes a name possible and never sure.
- */
-function lonelySubjects(text: string): string[] {
-  return sentences(text).flatMap((s) => {
-    const [first, second] = rawWords(s);
-    return first && /^\p{Lu}/u.test(first) && second && /^\p{Ll}+s$/u.test(second) && !NOT_VERBS.has(second) ? [first] : [];
-  });
-}
-
 /** Words a text writes in small letters: they are ordinary words, whatever a heading does with them. */
 export const smallWords = (text: string): Set<string> => new Set(rawWords(text).filter((w) => /^\p{Ll}/u.test(w)));
 
 /**
  * Proper nouns in a title that the evidence does not know (KI-996). In Title Case a capital says nothing: a word is one
  * of `names` only where the other texts write it as an unknown name too, or where the title makes a person of it
- * ("Fakerson Robs the Bank", "A Clerk Called Burgess"). It is `doubtful` where it only opens a sentence of the other
- * texts and does something alone ("Fakerson opens the door" is a person, "Silence falls over the inn" is not), or where
- * nothing tells whether the title is in Title Case. Any other title is read like any other text.
+ * ("Fakerson Robs the Bank", "A Clerk Called Burgess"). It is `doubtful` where the title gives it a verb that a thing
+ * takes as well ("Fakerson Takes Over", "Suspicion Takes Over"), where the other texts write it with a capital too and
+ * never small (first in a sentence, "Fakerson opened the door" and "Silence fell over the inn" look the same), or where
+ * nothing tells whether the title is in Title Case. Any other title is read like any other text, but for its first
+ * word: only the verb after it made that one a name, so it is doubtful as well.
  */
 export function unknownNamesInTitle(
   title: string,
   otherTexts: readonly string[],
-  known: { has(word: string): boolean },
+  known: KnownWords,
 ): { names: string[]; doubtful: string[] } {
-  const found = unknownProperNouns(title, known);
+  // The verb of "Money Talks" is no name either.
+  const found = unknownProperNouns(title, known).filter((w) => !PERSON_VERBS.has(w.toLowerCase()));
   const words = rawWords(title);
   const others = otherTexts.join('\n');
   const ordinary = smallWords(others);
   const style = titleStyle(words, ordinary);
-  if (found.length === 0 || style === 'SENTENCE') return { names: found, doubtful: [] };
   const named = new Set(unknownProperNouns(others, known));
-  const acting = new Set(lonelySubjects(others));
-  const isPerson = (w: string) => {
-    const i = words.indexOf(w);
-    const acts = PERSON_VERBS.has(words[i + 1]?.toLowerCase() ?? '');
-    return (acts && !ordinary.has(w.toLowerCase())) || NAMING_CUES.has(words[i - 1]?.toLowerCase() ?? '');
-  };
-  const names = found.filter((w) => named.has(w) || isPerson(w));
-  const isDoubtful = (w: string) => style === 'EITHER' || (acting.has(w) && !ordinary.has(w.toLowerCase()));
+  const written = new Set(rawWords(others).filter((w) => /^\p{Lu}/u.test(w)));
+  const isOrdinary = (w: string) => ordinary.has(w.toLowerCase());
+  const next = (w: string) => words[words.indexOf(w) + 1]?.toLowerCase() ?? '';
+  const isPerson = (w: string) =>
+    (ONLY_PEOPLE.has(next(w)) && !isOrdinary(w)) || NAMING_CUES.has(words[words.indexOf(w) - 1]?.toLowerCase() ?? '');
+  const readAsText = (w: string) => style === 'SENTENCE' && w !== words[0];
+  const names = found.filter((w) => named.has(w) || isPerson(w) || readAsText(w));
+  const isDoubtful = (w: string) =>
+    style === 'EITHER' || (!isOrdinary(w) && (written.has(w) || PERSON_VERBS.has(next(w))));
   return { names, doubtful: found.filter((w) => !names.includes(w) && isDoubtful(w)) };
 }
 

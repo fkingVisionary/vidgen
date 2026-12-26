@@ -73,7 +73,10 @@ export function buildOpportunities(
   const core = coreClaimsOf(units, evidence);
   const outsiders = outsidePeople(evidence, core);
   const castWords = new Set(content.cast.flatMap((m) => wordTokens(m.name)));
-  const known = { has: (w: string) => castWords.has(w) || evidence.dossierWords().has(w) };
+  const known = {
+    has: (w: string) => castWords.has(w) || evidence.dossierWords().has(w),
+    names: (w: string) => castWords.has(w) || evidence.dossierWords().names(w),
+  };
   const kept: (Omit<BuiltOpportunity, 'key' | 'rank'> & { sortScore: number })[] = [];
 
   for (const o of raw.opportunities) {

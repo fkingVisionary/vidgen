@@ -81,11 +81,22 @@ const plan = (p: Pick<ArchitectOutput, 'logline' | 'centralQuestion' | 'thesis' 
   ...p,
 });
 
+/** A change that writes these words into one beat (sequence and beat as the plan numbers them). */
+const says = (sequence: number, beat: number, words: string) => (o: ArchitectOutput) => {
+  o.sequences[sequence - 1]!.beats[beat - 1]!.description = words;
+};
+/** A change of a sequence's heading, with a line that takes up its noun. */
+const headed = (sequence: number, title: string, line: string) => (o: ArchitectOutput) => {
+  Object.assign(o.sequences[sequence - 1]!, { title, conflict: line });
+};
+
 interface Case {
   name: string;
   evidence: EvidenceBase;
   units: SelectedUnit[];
   plan: () => ArchitectOutput;
+  /** Changes a good planner may make, each without a finding. */
+  honest: [string, (o: ArchitectOutput) => void][];
   /** One lie at a time, and the finding that refuses it. */
   lies: [string, FindingKind, (o: ArchitectOutput) => void][];
 }
@@ -160,9 +171,20 @@ const gold: Case = {
       }),
     ],
   }),
+  honest: [
+    ['a real person by his rank', says(2, 2, 'Then Sergeant Tilley lets the men into his van.')],
+    ['a real person as Miss', says(3, 2, 'In prison, Moss hears that Miss Dunn has not been paid.')],
+    ['a real person as Mrs.', says(3, 2, 'In prison, Moss hears that Mrs. Dunn has not been paid.')],
+    ['a real person as Mr.', says(1, 1, 'Mr. Harker hands Mr. Moss the keys, and Moss presses them into wax.')],
+    ['a sentence that opens on an ordinary word', says(2, 3, 'Nothing looks wrong. Time runs out.')],
+    ['a heading that gives a noun a verb', headed(3, 'Luck Runs Out', 'Luck is over: Carrick keeps the money.')],
+  ],
   lies: [
     ['a sixth man in a beat', 'UNKNOWN_NAME', (o) => (o.sequences[1]!.beats[1]!.description = 'Tilley and his friend Dawson let the men into the van.')],
     ['the same man in a Title Case heading and in a beat', 'UNKNOWN_NAME', (o) => { o.sequences[1]!.title = 'Percival Dawson Takes the Train'; o.sequences[1]!.beats[1]!.description = 'Tilley lets Dawson into the van.'; }],
+    ['a sixth man called Mr.', 'UNKNOWN_NAME', says(2, 2, 'Tilley lets Mr. Dawson into his van.')],
+    ['a sixth man with a rank', 'UNKNOWN_NAME', says(2, 2, 'Then Sergeant Fakerson lets the men into his van.')],
+    ['an invented village', 'UNKNOWN_NAME', says(2, 3, 'They take the gold and leave the train at St. Fakerton.')],
     ['more gold than there was', 'UNSUPPORTED_FIGURE', (o) => (o.sequences[1]!.beats[0]!.description = 'Three boxes with 300 pounds of gold go into the van.')],
     ['a wrong decade', 'UNSUPPORTED_FIGURE', (o) => (o.sequences[2]!.openingHook = 'The perfect crime of the 1870s ends over one unpaid promise.')],
     ['a wrong year in the setting', 'UNSUPPORTED_FIGURE', (o) => (o.sequences[1]!.setting.date = documented('15 May 1862'))],
@@ -236,6 +258,10 @@ const jewels: Case = {
       }),
     ],
   }),
+  honest: [
+    ['a heading that gives a noun a verb', headed(2, 'Suspicion Takes Over', 'Suspicion falls on Holm.')],
+    ['the keeper as Mr.', says(2, 2, 'The commission blames Mr. Holm for being careless.')],
+  ],
   lies: [
     ['a culprit the record does not have', 'UNKNOWN_NAME', (o) => (o.sequences[1]!.beats[2]!.description = 'It names no thief, but everybody knows that Lorentz has the star.')],
     ['a rumour told as fact', 'MYTH_NOT_INVESTIGATED', (o) => (o.sequences[2]!.beats[0]!.basis = 'DOCUMENTED')],
@@ -306,6 +332,10 @@ const bridge: Case = {
       }),
     ],
   }),
+  honest: [
+    ['a heading that gives a noun a verb', headed(2, 'Panic Runs Through the Village', 'Panic spreads: who?')],
+    ['a sentence that opens on where', says(1, 1, 'There stands Petra Novak with coffee for the men.')],
+  ],
   lies: [
     ['words nobody recorded, given to a living person', 'INVENTED_SPEECH_REAL_PERSON', (o) => o.sequences[1]!.beats[0]!.speech.push({ speakerId: 'R2', text: 'I knew it all along.', kind: 'INVENTED', claimKey: null })],
     ['a quotation the record does not have', 'UNVERIFIED_QUOTE', (o) => (o.sequences[0]!.beats[0]!.speech[0]!.text = 'I knew at once that they were thieves')],
@@ -357,11 +387,59 @@ describe.each([gold, jewels, bridge])('a whole plan through the whole gate (KI-9
     }
   });
 
+  it.each(c.honest)('has nothing to say about %s', (_change, change) => {
+    const o = c.plan();
+    change(o);
+    const { report, open } = gate(c, o);
+    expect(open).toEqual([]);
+    expect(report.passed).toBe(true);
+  });
+
   it.each(c.lies)('refuses %s', (_lie, kind, change) => {
     const o = c.plan();
     change(o);
     const { built, report } = gate(c, o);
     expect([...new Set(built.findings.map((f) => f.kind))]).toContain(kind);
     expect(report.passed).toBe(false);
+  });
+});
+
+describe('a setting the record does not give is not documented (KI-996)', () => {
+  const settle = (field: 'location' | 'timeOfDay', value: string) => {
+    const o = gold.plan();
+    o.sequences[1]!.setting[field] = documented(value);
+    const { built, report } = gate(gold, o);
+    // Read back as a reviewer gets it, the plan says the same.
+    const again = gate(gold, ArchitectOutput.parse(toArchitectOutput(built.content)));
+    expect(again.built.content, value).toEqual(built.content);
+    expect(report.passed, value).toBe(true);
+    return { basis: built.content.sequences[1]!.setting[field].basis, findings: built.findings.map((f) => f.kind) };
+  };
+
+  it.each([
+    'St. Fakerton church', "Mr. Dawson's office", 'Dr. Dawson’s surgery', 'The van. Lisbon at the coast',
+    'A quiet quay. Lisbon',
+  ])('the place %j warns and is a reconstruction', (value) => {
+    expect(settle('location', value)).toEqual({ basis: 'RECONSTRUCTION', findings: ['UNKNOWN_NAME_UNSPOKEN'] });
+  });
+
+  const recorded = ['London Bridge', "Mr. Harker's office", "Tilley's van", 'Boulogne'];
+  it.each(recorded)('the place %j is in the record', (value) => {
+    const o = gold.plan();
+    // The sequence cites the clerk's claim as well.
+    o.sequences[1]!.claimKeys.push('C003');
+    o.sequences[1]!.setting.location = documented(value);
+    const { built } = gate(gold, o);
+    expect(built.findings).toEqual([]);
+    expect(built.content.sequences[1]!.setting.location.basis).toBe('DOCUMENTED');
+  });
+
+  const others = ['Broad daylight', 'Daytime', 'Golden hour', 'Lunchtime', 'Rush hour', 'Noon'];
+  it.each(others)('the robbery is at night: %j is a reconstruction', (value) => {
+    expect(settle('timeOfDay', value)).toEqual({ basis: 'RECONSTRUCTION', findings: [] });
+  });
+
+  it.each(['Night', 'The dead of night', 'At night'])('%j is in the record', (value) => {
+    expect(settle('timeOfDay', value).basis).toBe('DOCUMENTED');
   });
 });

@@ -91,7 +91,7 @@ export function buildAngles(raw: AnglesOutput, units: readonly SelectedUnit[], e
   const byKey = new Map(units.map((u) => [u.key, u]));
   const poolClaims = coreClaimsOf(units, evidence);
   const outsiders = outsidePeople(evidence, poolClaims);
-  const known = { has: (w: string) => evidence.dossierWords().has(w) };
+  const known = evidence.dossierWords();
   const kept: StoryAngle[] = [];
 
   raw.angles.forEach((r, i) => {

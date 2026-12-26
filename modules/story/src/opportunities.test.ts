@@ -165,6 +165,8 @@ describe('content opportunities', () => {
     // Viewers read this title, so what may be a name goes too.
     expect(run([short({ title: 'Murder in Lisbon' })]).removed[0]!.reason).toMatch(/^names Lisbon,/);
     expect(run([short({ title: 'Meeting Fakerson' })]).removed[0]!.reason).toMatch(/^names Fakerson,/);
+    const affair = short({ title: 'The Fakerson Affair', hook: 'Fakerson opened the door.' });
+    expect(run([affair]).removed[0]!.reason).toMatch(/^names Fakerson,/);
   });
 
   it('lets LONG_FORM and SHORT coexist on the same beats, and fits durations, independence and scores to the format', () => {

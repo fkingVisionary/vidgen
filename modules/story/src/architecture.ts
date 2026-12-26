@@ -48,6 +48,9 @@ import {
   wordTokens,
   extractFigures,
   isTimeWord,
+  openShortForms,
+  TITLE_SMALL_WORDS,
+  type KnownWords,
 } from './text.ts';
 
 /** A story candidate the editor selected for the documentary. */
@@ -255,32 +258,64 @@ const PLACE_POSITIONS = new Set(
 /**
  * First words of a place that name no place ("Tavern room", "Open sea", "Guard's van"). The list need not be complete:
  * a word it lacks costs a needless warning. A word that is mostly a name stays off it, or that place would be missed.
+ * No ending is read as an adjective's either: "Foggy quay" looks like "Sydney harbour".
  */
 const PLACE_WORDS = new Set(
   (
-    'airport alley apartment archive attic back backstage balcony bank bar barn basement beach bedroom bridge ' +
-    'building busy cabin cafe camp canal captain car carriage cash castle cathedral cellar cemetery central chapel ' +
-    'church city clerk coast control corridor cottage country countryside court courthouse courtroom courtyard ' +
-    'crime crossroads crowded dark deck depot desert different dining district dock empty engine entrance factory ' +
-    'farm field flat forest front gallery garage garden gate government ground guard hall hallway harbor harbour ' +
-    'headquarters high highway hill hospital hotel house hut inn interrogation island jail judge keeper kitchen ' +
-    'laboratory lake lane large library little living loading lobby local long low lower luggage main manager ' +
-    'market mayor meeting mountain museum narrow new newspaper newsroom office old open owner palace park parking ' +
-    'parliament pier plane platform police port press prison private public quay quiet railway remote restaurant ' +
-    'river road roof rooftop room rural same scene sea security ship shop shore side site small square stage ' +
-    'stairwell station store street strongroom studio suburb suburban tavern theater theatre three ticket tower ' +
-    'town train truck tunnel two university upper van vault village waiting warehouse wide window workshop yard'
+    'abandoned airport alley apartment archive attic back backstage bakery balcony bank bar barn basement beach ' +
+    'bedroom brewery bridge bright broken building busy cabin cafe cafeteria camp canal canteen captain car ' +
+    'carriage cash castle cathedral cellar cemetery central chamber chapel church cinema city clerk cliff clinic ' +
+    'closed coast cobbled cold control corridor cosy cottage counter country countryside court courthouse ' +
+    'courtroom courtyard cramped crime crossroads crowded customs dance dark deck depot desert deserted different ' +
+    'dimly dining dirty district disused dock dusty embassy empty engine entrance factory farm ferry field flat ' +
+    'foggy forest freight front frozen gallery garage garden gate government gravel ground guard hall hallway ' +
+    'harbor harbour headquarters hidden high highway hill hospital hot hotel house huge hut icy inn interrogation ' +
+    'island jail jeweler jeweller jewellery jewelry judge junction keeper kiosk kitchen laboratory ladder lake ' +
+    'lane large laundry library lift little living loading lobby local long low lower luggage luxury main ' +
+    'makeshift manager market mayor meeting messy misty modern moonlit motorway mountain muddy museum narrow new ' +
+    'newspaper newsroom noisy office old open opposite owner packed palace park parking parliament pavement pier ' +
+    'plain plane platform police port press print printing prison private pub public quay quiet railway rainy ' +
+    'reception remote rented restaurant river road roof rooftop rooftops room ruined rural rusty same scene sea ' +
+    'sealed security servants shabby shed ship shop shopping shore showroom shuttered side site skylight small ' +
+    'smoky snowy square staff stage staircase stairwell station storage store storeroom street strongroom studio ' +
+    'suburb suburban sunlit sunny supermarket tall tavern theater theatre three ticket tidy timber tiny toilet top ' +
+    'tower town train tram truck tunnel two underground unfinished university unmarked upper vacant van vault ' +
+    'village waiting walled warehouse warm wet wide winding window windowless windy wooden workshop yard'
   ).split(' '),
 );
 
 /**
  * A place, for unknownProperNouns: each of its phrases is read as standing inside a sentence, so that its first word
- * counts as a name as well ("Lisbon harbour", "Courtroom, Lisbon"), but for the words in `ordinary`, which only start
- * the phrase (KI-996: "Inside a cabin" failed a plan as an invented place).
+ * counts as a name as well ("Lisbon harbour", "The van. Lisbon"), but for the words in `ordinary`, which only start
+ * the phrase (KI-996: "Inside a cabin" failed a plan as an invented place), and for two that are plain by their form:
+ * "Rain-soaked street" and "Night train" ("Spring Street" is a name).
  */
 function placePhrases(place: string, ordinary: { has(word: string): boolean }): string {
-  const phrases = place.split(/[:;,()–—]|\s-\s/).map((p) => p.trim()).filter(Boolean);
-  return phrases.map((p) => (ordinary.has(wordTokens(rawWords(p)[0] ?? '')[0] ?? '') ? p : `at ${p}`)).join('\n');
+  const phrases = openShortForms(place).split(/[:;,()–—\n]|\s-\s|[.!?…](?=\s|$)/).map((p) => p.trim());
+  const isPlain = (phrase: string) => {
+    const [first = '', second = ''] = rawWords(phrase);
+    const word = wordTokens(first)[0] ?? '';
+    if (ordinary.has(word) || /^\p{Lu}\p{Ll}+-\p{Ll}+$/u.test(first)) return true;
+    return isTimeWord(word) && !/^\p{Lu}/u.test(second);
+  };
+  return phrases.filter(Boolean).map((p) => (isPlain(p) ? p : `near ${p}`)).join('\n');
+}
+
+/** Forms of address: "Mr. Harker's office" is as good as the evidence's "Harker". */
+const ADDRESSES = new Set(['mr', 'mrs', 'ms', 'miss']);
+
+/**
+ * The words with a capital in a place that this evidence does not have, wherever they stand (KI-996): whatever would
+ * excuse one, the place is not documented by that name. Only what says where, a small word or a form of address is no
+ * part of it. Each part of a double name counts.
+ */
+function undocumentedNames(place: string, evidence: { has(word: string): boolean }): string[] {
+  const parts = rawWords(place).flatMap((w) => w.split(/[-‐]/)).filter((w) => /^\p{Lu}\p{L}/u.test(w));
+  const isNone = (word: string) => PLACE_POSITIONS.has(word) || TITLE_SMALL_WORDS.has(word) || ADDRESSES.has(word);
+  return [...new Set(parts)].filter((w) => {
+    const word = wordTokens(w)[0];
+    return word !== undefined && !isNone(word) && !evidence.has(word);
+  });
 }
 
 /**
@@ -288,7 +323,7 @@ function placePhrases(place: string, ordinary: { has(word: string): boolean }): 
  * setting and the notes for the pictures. A capital there often names nobody ("Dawn", "Close-up: Hands"), so what
  * follows a colon or a dash starts a phrase too.
  */
-function unknownNames(s: StorySequenceV2, known: { has(word: string): boolean }): { heard: string[]; unspoken: string[] } {
+function unknownNames(s: StorySequenceV2, known: KnownWords): { heard: string[]; unspoken: string[] } {
   const heard = heardTexts(s);
   const { location, date, timeOfDay } = s.setting;
   const small = smallWords([...heard, ...pictureTexts(s)].join('\n'));
@@ -298,8 +333,8 @@ function unknownNames(s: StorySequenceV2, known: { has(word: string): boolean })
   // In a date or a time of day "Dawn" is no person.
   const when = { has: (word: string) => isTimeWord(word) || known.has(word) };
   const { names: inTitle, doubtful } = unknownNamesInTitle(s.title, [...heard, ...notes], known);
-  // "Fakerson opens the door": first in its sentence a capital says nothing, but the title knows it for a name. Where
-  // the title does not either ("A Perfect Silence", "Silence falls over the inn"), it stays a warning.
+  // "Fakerson opened the door": first in its sentence a capital says nothing, but the title may know it for a name.
+  // Where the title does not either ("A Perfect Silence", "Silence falls over the inn"), it stays a warning.
   const heardWords = new Set(rawWords(heard.join('\n')));
   const spoken = new Set([...unknownProperNouns(heard.join('\n'), known), ...inTitle.filter((name) => heardWords.has(name))]);
   const written = new Set([
@@ -315,9 +350,11 @@ function unknownNames(s: StorySequenceV2, known: { has(word: string): boolean })
 const MAX_AVOIDED_NAMES = 6;
 /**
  * Carried in a sequence's mustAvoid, so the storyboard writer and the owner see it. The place or the person itself is
- * wrong, not only its name on a sign, so the line says what to show instead. Of a word that is no name it asks nothing.
+ * wrong, not only its name on a sign, so the line says what to show instead. It stands beside ordinary words as well
+ * ("Staircase"), which only look like names, so it says "if": it must not keep the picture from an ordinary staircase.
  */
-const AVOIDED = 'as a place or a person or in writing (the evidence does not give that name: show an unnamed one)';
+const AVOIDED =
+  '(if that is the name of a place or a person: the evidence does not give it, so show an unnamed one instead)';
 const avoidName = (name: string) => `"${name}" ${AVOIDED}`;
 const isAvoidedName = (line: string) => line.startsWith('"') && line.endsWith(`" ${AVOIDED}`);
 
@@ -363,7 +400,27 @@ export function peopleMentioned(texts: readonly string[], people: readonly { nam
 const DATE_WORDS = ['spring', 'summer', 'autumn', 'fall', 'winter', 'early', 'mid', 'late'];
 
 /** Words for a time of day: one the evidence does not give is a reconstruction. */
-const TIME_WORDS = ['morning', 'afternoon', 'evening', 'night', 'dawn', 'dusk', 'noon', 'midday', 'midnight', 'sunrise', 'sunset', 'nightfall', 'daybreak', 'twilight'];
+const TIME_WORDS = (
+  'early late morning afternoon evening night dawn dusk noon midday midnight sunrise sunset nightfall daybreak ' +
+  'twilight daylight daytime nighttime lunchtime golden rush'
+).split(' ');
+/** Words of a time of day that do not say which. */
+const TIME_FILLERS = new Set(
+  'the and about around just shortly soon before after between during from until hour hours time day clock'.split(' '),
+);
+
+/**
+ * The words of a date or a time of day that the evidence (`stated`) does not say: those of `telling`, or, asked for the
+ * `whole`, all of them when it says none.
+ */
+function unsaidTimes(value: string, telling: readonly string[], stated: ReadonlySet<string>, whole: boolean): string[] {
+  const isUnsaid = (word: string) => !stated.has(word) && !stated.has(`${word}s`);
+  const words = wordTokens(value);
+  const unsaid = telling.filter((w) => words.includes(w) && isUnsaid(w));
+  if (unsaid.length || !whole) return unsaid;
+  const others = words.filter((w) => /^[a-z]{3,}$/.test(w) && !TIME_FILLERS.has(w));
+  return others.every(isUnsaid) ? others : [];
+}
 
 /** A cast member as the rules see it: who is fictional, and the words that identify them in a text. */
 interface CastInfo {
@@ -490,7 +547,10 @@ export function buildArchitecture(written: ArchitectOutput, evidence: EvidenceBa
   const fictionalTokens = [...new Set(cast.filter((m) => FICTIONAL_CAST_KINDS.includes(m.kind)).flatMap(castTokens))];
   // Names a text may use: the dossier's words and the declared cast.
   const castWords = new Set(cast.flatMap((m) => wordTokens(m.name)));
-  const knownWords = { has: (w: string) => castWords.has(w) || evidence.dossierWords().has(w) };
+  const knownWords = {
+    has: (w: string) => castWords.has(w) || evidence.dossierWords().has(w),
+    names: (w: string) => castWords.has(w) || evidence.dossierWords().names(w),
+  };
 
   // ── Framing: the logline, thesis and cast descriptions bring in no new names or figures either ──
   const framing = [raw.logline, raw.centralQuestion, raw.centralHumanStakes, raw.thesis, raw.narrativeSpine, raw.resolution, raw.orderNote, raw.povStrategy.description, ...cast.flatMap((m) => [m.description, m.justification])]
@@ -739,7 +799,7 @@ export function buildArchitecture(written: ArchitectOutput, evidence: EvidenceBa
     // A setting presented as documented must be in this sequence's evidence; one that is not is a reconstruction (KI-996).
     // That goes for ordinary places as well: a "Tavern room" no claim speaks of is imagined, as "Lisbon harbour" is.
     if (setting.location.basis === 'DOCUMENTED') {
-      const places = unknownProperNouns(placePhrases(setting.location.value, PLACE_POSITIONS), evidenceWords);
+      const places = undocumentedNames(setting.location.value, evidenceWords);
       if (places.length) {
         setting.location.basis = 'RECONSTRUCTION';
         notes.push(`Sequence ${number}: the location "${setting.location.value}" is now RECONSTRUCTION, not DOCUMENTED: ${places.join(', ')} is not in its evidence`);
@@ -747,12 +807,14 @@ export function buildArchitecture(written: ArchitectOutput, evidence: EvidenceBa
     }
     // Compared word for word: one letter's difference makes "nearly" of "early", and "right" of "night".
     const stated = new Set(wordTokens(evidenceText));
+    // No list of times of day is complete ("Rush hour", "Before breakfast"), so one the evidence has no word of is none
+    // of its own either; a date has its figures, which are checked above.
+    const { date, timeOfDay } = setting;
     const times = [
-      { field: setting.date, what: 'date', words: DATE_WORDS },
-      { field: setting.timeOfDay, what: 'time of day', words: TIME_WORDS },
+      { field: date, what: 'date', unsaid: unsaidTimes(date.value, DATE_WORDS, stated, false) },
+      { field: timeOfDay, what: 'time of day', unsaid: unsaidTimes(timeOfDay.value, TIME_WORDS, stated, true) },
     ];
-    for (const { field, what, words } of times) {
-      const unsaid = words.filter((w) => wordTokens(field.value).includes(w) && !stated.has(w) && !stated.has(`${w}s`));
+    for (const { field, what, unsaid } of times) {
       if (field.basis !== 'DOCUMENTED' || unsaid.length === 0) continue;
       field.basis = 'RECONSTRUCTION';
       const why = `its evidence does not say "${unsaid.join(', ')}"`;

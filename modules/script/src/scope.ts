@@ -36,8 +36,8 @@ export interface ScriptScope {
   presentation: ReadonlyMap<string, { verdict: ClaimVerdict; presentation: Presentation; instruction: string }>;
   /** Dossier people the architecture does not cite: never named in the script. */
   outsiders: { name: string; words: string[] }[];
-  /** Words the evidence and the declared cast know (for unknown names). */
-  known: { has(word: string): boolean };
+  /** Words the evidence and the declared cast know (for unknown names), and which of them are written as names. */
+  known: { has(word: string): boolean; names?(word: string): boolean };
   /** The channel's script style (DOCUMENTARY when the project has no channel): its relaxed warnings are not raised. */
   style: ScriptStyleProfile;
   /** The channel's fiction devices (its profile's narrative.fictionDevices; 'allowed' without a channel). */
@@ -110,7 +110,10 @@ export function buildScope(args: { architectureId: string; architectureVersion: 
     cast,
     presentation,
     outsiders: outsidePeople(evidence, claims),
-    known: { has: (w: string) => castWords.has(w) || dossierWords.has(w) },
+    known: {
+      has: (w: string) => castWords.has(w) || dossierWords.has(w),
+      names: (w: string) => castWords.has(w) || dossierWords.names(w),
+    },
   };
 }
 

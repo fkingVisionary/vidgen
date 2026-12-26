@@ -82,6 +82,35 @@ describe('checkFigures', () => {
       expect(strict(text, [key]).unsupported).toEqual(unsupported);
     });
 
+    describe('digits with a scale word', () => {
+      const claims = [
+        of(1, 'Three hundred million yen were gone.'),
+        of(2, 'The loss was 300,000,000 yen.'),
+        of(3, 'A clerk counted the boxes.'),
+        of(4, 'The three-hundred-million-yen theft was never solved.'),
+      ];
+      const sums = new EvidenceBase({ ...base, claims });
+      const check = (text: string, keys: string[], linkFrom: string[] = keys) =>
+        checkFigures([text], keys, sums, { strictYears: true, linkFrom });
+
+      it.each(['C001', 'C002', 'C004'])('count where %s has the same sum in words or in full', (key) => {
+        for (const text of ['300 million yen', 'the 300-million-yen theft', 'a loss of 300 million']) {
+          expect(check(text, [key]), text).toEqual({ unsupported: [], links: [] });
+          expect(checkFigures([text], [key], sums).unsupported, text).toEqual([]);
+        }
+        for (const text of ['300 thousand yen', '300 billion yen', '300 men', '300 million yen and 300 men']) {
+          expect(check(text, [key]).unsupported, text).toEqual(['300']);
+        }
+        expect(check('200 million yen', [key]).unsupported).toEqual(['200']);
+      });
+
+      it('link the claim that says it, where the text may use it', () => {
+        const links = [{ figure: '300 million', claimKeys: ['C002'] }];
+        expect(check('300 million yen', ['C003'], ['C002', 'C003'])).toEqual({ unsupported: [], links });
+        expect(check('300 million yen', ['C003']).unsupported).toEqual(['300']);
+      });
+    });
+
     it('a number the evidence has in words links the claim that says it; a decade links none', () => {
       expect(strict('66 men wait in the 1850s', ['C004'], ['C001', 'C002'])).toEqual({ unsupported: [], links: [{ figure: '66', claimKeys: ['C001'] }] });
     });

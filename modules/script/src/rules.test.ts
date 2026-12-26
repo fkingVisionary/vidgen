@@ -134,6 +134,15 @@ describe('the script rules', () => {
     expect(kinds(stranger)).toContain('UNKNOWN_NAME');
   });
 
+  it('KI-996: a stranger with a rank is found, also one whose surname the evidence has only as a word', () => {
+    const at = (text: string) =>
+      kinds(withBlock(3, 2, { text, infoClass: 'DOCUMENTED', beatIds: ['3.3'], claimKeys: ['C012'] }));
+    // The evidence speaks of merchants, and of nobody called Merchant.
+    for (const text of ['Then Sergeant Merchant spread the story.', 'Then Mr. Fakerson spread the story.']) {
+      expect(at(text), text).toContain('UNKNOWN_NAME');
+    }
+  });
+
   it('keeps the information class of the beats, and keeps framing free of facts', () => {
     const promoted = withBlock(1, 1, { text: 'Florists trade around the tables of a crowded room.', infoClass: 'DOCUMENTED', beatIds: ['1.1'], claimKeys: ['C002'] });
     expect(kinds(promoted)).toContain('CLASS_MISMATCH');

@@ -170,6 +170,13 @@ describe('figures as narration says them (KI-925)', () => {
     expect(statedFigures('one and a half million kronor')).toEqual([]);
   });
 
+  it('reads a sum used as an adjective in the evidence (KI-996)', () => {
+    for (const evidence of ['the three-hundred-million-yen theft', 'a 300-million-yen theft', '300 million yen']) {
+      expect(support('300,000,000 yen', evidence), evidence).toBe(3);
+    }
+    expect(support('300,000 yen', 'the three-hundred-million-yen theft')).toBe(0);
+  });
+
   it('compares a figure with its scale: a billion and a thousand are not the evidence million', () => {
     const evidence = 'The ransom was 39 million kronor.';
     expect(support('thirty-nine billion kronor', evidence)).toBe(0);
@@ -228,6 +235,14 @@ describe('names', () => {
     expect(nameTokens('King Street')).toEqual(['king', 'street']);
     expect(nameTokens('Prince of Wales')).toEqual(['prince', 'wales']);
     expect(nameTokens('Detective')).toEqual(['detective']);
+    // Written short as well.
+    for (const name of [
+      'Col. Winfield Scott', 'Prof. James Buchanan', 'Lt. Col. George Pickett', 'Det. Insp. Pickett',
+      'Chief Inspector Pickett', 'Count James Buchanan', 'Madame Buchanan', 'Mr. James Buchanan',
+    ]) {
+      expect(nameGrounded(name, record), name).toBe(true);
+    }
+    expect(nameGrounded('Sgt. George Dawson', record)).toBe(false);
   });
 
   it('KI-996: the ranks a telling may call somebody by alone are kept apart from the name', () => {
@@ -239,6 +254,9 @@ describe('names', () => {
       ['Martin Luther King', []],
       ['King Street', []],
       ['Detective', []],
+      ['Mr. James Tilley', []],
+      ['Count Orlov', []],
+      ['Chief Constable James Tilley', ['constable']],
     ];
     for (const [name, titles] of cases) expect(titleWords(name), name).toEqual(titles);
   });
@@ -295,6 +313,68 @@ describe('capitals that name nobody (KI-996)', () => {
     expect(unknownProperNouns(text, known)).toEqual(names);
   });
 
+  it('a full stop after a short form or an initial hides no name behind it', () => {
+    const record = new WordIndex("The guard Tilley saw Harker and Kate Dunn at St. Mary's church.");
+    for (const [text, names] of [
+      ['Tilley lets Mr. Dawson into his van.', ['Dawson']],
+      ['They leave the train at St. Fakerton.', ['Fakerton']],
+      ['At St. Fakerton they leave the train.', ['Fakerton']],
+      ['Tilley pays Dr. Dawson.', ['Dawson']],
+      ['Tilley meets J. Fakerson and J. P. Dawson.', ['Fakerson', 'Dawson']],
+      ["They leave the train at St. Mary's.", []],
+      ['Tilley lets Mr. Harker into his van.', []],
+      ['Mr. and Mrs. Harker leave.', []],
+      ['Tilley says No. Silence.', []],
+      ['It is time for plan B. Run.', []],
+    ] as const) {
+      expect(unknownProperNouns(text, record), text).toEqual(names);
+    }
+  });
+
+  it('the rank of somebody the evidence knows is no invented name; before a stranger, or in a place, it is one', () => {
+    const record = new WordIndex(
+      'James Tilley, the guard, waved from the street. Kate Dunn, a baker, waited at the hospital.',
+    );
+    for (const text of [
+      'Then Sergeant Tilley lets the men into his van.',
+      'He hears that Miss Dunn has not been paid.',
+      'He hears that Mrs. Dunn has not been paid.',
+      'He hears that Miss Kate Dunn has not been paid.',
+      'Then Detective Inspector James Tilley knocks.',
+      'Then Sgt. Tilley knocks.',
+      'Then Chief Inspector Tilley knocks.',
+      'He pays Madame Dunn.',
+    ]) {
+      expect(unknownProperNouns(text, record), text).toEqual([]);
+    }
+    for (const [text, names] of [
+      ['Then Sergeant Fakerson lets the men in.', ['Sergeant', 'Fakerson']],
+      ['He hears that Miss Fakerson has not been paid.', ['Fakerson']],
+      ['He hears that Miss Kate Fakerson has not been paid.', ['Fakerson']],
+      ['Then Sergeant opens the door.', ['Sergeant']],
+      // The record has a baker, and nobody called Baker.
+      ['Then Sergeant Baker lets the men in.', ['Sergeant']],
+      ['They meet in King Street.', ['King']],
+      ["They meet at King's Hospital.", ['King']],
+      ['They meet at the General Hospital.', ['General']],
+    ] as const) {
+      expect(unknownProperNouns(text, record), text).toEqual(names);
+    }
+  });
+
+  it('an ordinary word that opens a sentence before a verb names nobody; an unknown one still does', () => {
+    for (const text of [
+      'Nothing looks wrong.', 'Something looks wrong.', 'Everything looks fine.', 'Time runs out.',
+      'Half leaves by train.', 'Panic runs through the village.', 'Suspicion turns to him.', 'Luck runs out.',
+      'There stands the safe.', 'Inside sits the gold.',
+    ]) {
+      expect(unknownProperNouns(text, known), text).toEqual([]);
+    }
+    expect(unknownProperNouns('Fakerson runs out.', known)).toEqual(['Fakerson']);
+    // Inside a sentence nothing but a name has the capital.
+    expect(unknownProperNouns('They ask Luck for the keys.', known)).toEqual(['Luck']);
+  });
+
   it('a title in Title Case names somebody only where the story, or the title itself, makes it a name', () => {
     const names = (title: string, ...others: string[]) => unknownNamesInTitle(title, others, known).names;
     const doubtful = (title: string, ...others: string[]) => unknownNamesInTitle(title, others, known).doubtful;
@@ -303,17 +383,34 @@ describe('capitals that name nobody (KI-996)', () => {
     }
     expect(names('Willem Fakerson Arrives', 'The door opens, and Fakerson steps in.')).toEqual(['Fakerson']);
     expect(names('The Fakerson Affair', 'The clerk meets Fakerson.')).toEqual(['Fakerson']);
-    // First in its sentence, where a capital says nothing: it does something alone, as a person does, or a silence.
-    expect(doubtful('The Fakerson Affair', 'The door is open. Fakerson opens the safe.')).toEqual(['Fakerson']);
+    // First in its sentence, where a capital says nothing: whatever follows, it may be a person or a silence.
+    for (const other of [
+      'The door is open. Fakerson opens the safe.', 'Fakerson opened the van for the men.', 'Fakerson did it.',
+      'Fakerson quietly opens the van.', 'Fakerson, the guard, opens the van.', 'Fakerson and Harker share the gold.',
+      "Fakerson's van is empty.",
+    ]) {
+      const read = unknownNamesInTitle('The Fakerson Affair', [other], known);
+      expect(read, other).toEqual({ names: [], doubtful: ['Fakerson'] });
+    }
     for (const [title, other, word] of [
       ['A Perfect Silence', 'Silence falls over the inn.', 'Silence'],
       ['Ten Minutes of Panic', 'Panic spreads from table to table.', 'Panic'],
       ['A Shadow of Suspicion', 'Suspicion falls on the clerk.', 'Suspicion'],
+      ['Two Blinking Boxes', 'Boxes blink on the desk.', 'Boxes'],
+      // The title gives it a verb that a thing takes as well.
+      ['Envy Takes Over', 'Envy falls on the clerk.', 'Envy'],
+      ['Fakerson Takes Over', 'Fakerson opened the door.', 'Fakerson'],
+      ['Fakerson takes over the inn', 'Fakerson opened the door.', 'Fakerson'],
     ] as const) {
       expect(unknownNamesInTitle(title, [other], known), title).toEqual({ names: [], doubtful: [word] });
     }
-    for (const other of ['Boxes blink on the desk.', 'Boxes across the floor.', 'The box opens.', 'Boxes. Then silence.']) {
-      expect(unknownNamesInTitle('Two Blinking Boxes', [other], known), other).toEqual({ names: [], doubtful: [] });
+    for (const [title, other] of [
+      ['Two Blinking Boxes', 'The box opens.'], ['Two Blinking Boxes', 'Boxes blink. The boxes are empty.'],
+      ['Suspicion Takes Over', 'Suspicion falls on the clerk.'], ['Luck Runs Out', 'Luck is over.'],
+      ['Panic Runs Through the Village', 'Panic spreads from table to table.'], ['Time Runs Out', 'Time is short.'],
+      ['Money Talks', 'Money is short.'], ['Crime Pays', 'The clerk waits.'],
+    ] as const) {
+      expect(unknownNamesInTitle(title, [other], known), title).toEqual({ names: [], doubtful: [] });
     }
     expect(doubtful('Hymns and Whisky', 'Whisky flows. They share the whisky.')).toEqual([]);
     expect(names('Fakerson Robs the Bank', 'The clerk waits.')).toEqual(['Fakerson']);

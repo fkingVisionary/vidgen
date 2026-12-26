@@ -511,18 +511,37 @@ describe('Story Engine 2.0 architecture: no invented names, places, figures or d
 
 describe('a good plan is not refused for how it is written (KI-996)', () => {
   const unspoken = (b: BuiltArchitecture) => details(b, 'UNKNOWN_NAME_UNSPOKEN').map((d) => /^\d+: writes "([^"]*)"/.exec(d)?.[1]);
-  const avoided = (b: BuiltArchitecture, n: number) => b.content.sequences[n - 1]!.visual.mustAvoid.filter((x) => x.includes('the evidence does not give that name'));
+  const avoided = (b: BuiltArchitecture, n: number) =>
+    b.content.sequences[n - 1]!.visual.mustAvoid.filter((x) => x.includes('the evidence does not give it'));
+  const avoidLine = (name: string) =>
+    `"${name}" (if that is the name of a place or a person: the evidence does not give it, so show an unnamed one ` +
+    'instead)';
+  const placed = (value: string, basis: 'DOCUMENTED' | 'RECONSTRUCTION' = 'DOCUMENTED') =>
+    build(draft((o) => (seq(o, 1).setting.location = { value, basis })));
 
-  it.each(['Dawn', 'Dusk', 'Evening', 'Afternoon', 'Golden hour', 'Daytime', 'Unspecified', 'Broad daylight', 'Late afternoon', 'Broad Daylight', 'Dawn, then broad daylight'])('the time of day %j names nobody', (value) => {
-    for (const basis of ['RECONSTRUCTION', 'DOCUMENTED'] as const) expect(build(draft((o) => (seq(o, 1).setting.timeOfDay = { value, basis }))).findings).toEqual([]);
+  it.each([
+    'Dawn', 'Dusk', 'Evening', 'Afternoon', 'Golden hour', 'Daytime', 'Unspecified', 'Broad daylight', 'Late afternoon',
+    'Broad Daylight', 'Dawn, then broad daylight', 'Lunchtime', 'Rush hour', 'Before breakfast', 'Early evening',
+  ])('the time of day %j names nobody, and is documented only where the evidence says it', (value) => {
+    for (const basis of ['RECONSTRUCTION', 'DOCUMENTED'] as const) {
+      const built = build(draft((o) => (seq(o, 1).setting.timeOfDay = { value, basis })));
+      expect(built.findings).toEqual([]);
+      expect(built.content.sequences[0]!.setting.timeOfDay.basis).toBe('RECONSTRUCTION');
+    }
   });
 
   it.each(['Late July 1637', 'Autumn 1637', 'Summer 1637', 'Mid-August 1637', 'Early 1637', 'Winter of 1636-37', 'Present day', 'Today', 'The 1630s', '17th century'])('the date %j names nobody', (value) => {
     expect(build(draft((o) => (seq(o, 1).setting.date = { value, basis: 'RECONSTRUCTION' }))).findings).toEqual([]);
   });
 
-  it.each(['Inside a cabin', 'Open sea', 'Deck of the ship', 'Various', 'Haarlem', 'Tavern room', 'Outside the town hall, Alkmaar', 'Courtroom', 'Office of the mayor', "Guard's van", 'Haarlem, courtyard', 'Interior: Kitchen of the inn', 'Night train'])('the place %j is no invented one', (value) => {
-    expect(build(draft((o) => (seq(o, 1).setting.location = { value, basis: 'RECONSTRUCTION' }))).findings).toEqual([]);
+  it.each([
+    'Inside a cabin', 'Open sea', 'Deck of the ship', 'Various', 'Haarlem', 'Tavern room', 'Courtroom', "Guard's van",
+    'Outside the town hall, Alkmaar', 'Office of the mayor', 'Haarlem, courtyard', 'Interior: Kitchen of the inn',
+    'Night train', 'Dimly lit van', 'Rain-soaked street beside the station', 'Cramped flat near the station',
+    'Foggy quay', 'Staircase of the station', 'Wooden shed', 'Moonlit platform', 'Print room', 'Pub near the station',
+    'Bakery', 'Showroom', "Jeweller's shop", 'Motorway bridge', 'Skylight above the gallery', 'First-class carriage',
+  ])('the place %j is no invented one', (value) => {
+    expect(placed(value, 'RECONSTRUCTION').findings).toEqual([]);
   });
 
   it.each([
@@ -536,20 +555,43 @@ describe('a good plan is not refused for how it is written (KI-996)', () => {
     ['Harbour – Lisbon', 'Lisbon'],
     ['Harbour of Lisbon', 'Lisbon'],
     ["Fakerson's office", 'Fakerson'],
+    ['St. Fakerton church', 'Fakerton'],
+    ["Mr. Dawson's office", 'Dawson'],
+    ['Dr. Dawson’s surgery', 'Dawson'],
+    ["J. Dawson's shop", 'Dawson'],
+    ['The van. Lisbon at the coast', 'Lisbon'],
+    ['A quiet quay. Lisbon', 'Lisbon'],
+    ['Sydney harbour', 'Sydney'],
+    ['Khaled street', 'Khaled'],
+    ['Old jail, Paris', 'Paris'],
   ])('the invented place %j is a warning, a line for the pictures, and never documented', (value, name) => {
-    const built = build(draft((o) => (seq(o, 1).setting.location = { value, basis: 'DOCUMENTED' })));
+    const built = placed(value);
     expect(unspoken(built)).toEqual([name]);
     expect(avoided(built, 1)).toHaveLength(1);
     expect(built.content.sequences[0]!.setting.location.basis).toBe('RECONSTRUCTION');
     expect(report(built).passed).toBe(true);
   });
 
+  it('a street named like a season is a name, and a line for the pictures asks nothing of an ordinary word', () => {
+    expect(unspoken(placed('Spring Street', 'RECONSTRUCTION'))).toEqual(['Spring', 'Street']);
+    // A word on no list still warns; the line says "if", so it does not argue with the setting beside it.
+    const built = placed('Gazebo of the station', 'RECONSTRUCTION');
+    expect(avoided(built, 1)).toEqual([avoidLine('Gazebo')]);
+    expect(report(built).passed).toBe(true);
+  });
+
   it('an ordinary place no claim speaks of is a reconstruction too, without a warning; one the evidence gives stays documented', () => {
-    const placed = (value: string) => build(draft((o) => (seq(o, 1).setting.location = { value, basis: 'DOCUMENTED' })));
+    const basisOf = (value: string) => placed(value).content.sequences[0]!.setting.location.basis;
     const courtroom = placed('Courtroom');
     expect(courtroom.findings).toEqual([]);
     expect(courtroom.notes).toContain('Sequence 1: the location "Courtroom" is now RECONSTRUCTION, not DOCUMENTED: Courtroom is not in its evidence');
-    for (const value of ['Haarlem', 'Inside Haarlem']) expect(placed(value).content.sequences[0]!.setting.location.basis, value).toBe('DOCUMENTED');
+    for (const value of ['Haarlem', 'Inside Haarlem', "Mr. Haarlem's house"]) {
+      expect(basisOf(value), value).toBe('DOCUMENTED');
+    }
+    // Whatever would excuse a word elsewhere (a feast, a season, two letters), the evidence does not have the place.
+    for (const value of ['Haarlem, Easter Island', 'Haarlem, Winter Palace', 'Ao, near Haarlem', 'Haarlem-Lisbon']) {
+      expect(basisOf(value), value).toBe('RECONSTRUCTION');
+    }
   });
 
   it('a season, or an early or late part of a year, that the evidence does not say is not documented', () => {
@@ -595,7 +637,7 @@ describe('a good plan is not refused for how it is written (KI-996)', () => {
       const built = build(draft(change));
       expect(unspoken(built), where).toEqual(['Harbor']);
       expect(blockingCount(built.findings), where).toBe(0);
-      expect(avoided(built, 1), where).toEqual(['"Harbor" as a place or a person or in writing (the evidence does not give that name: show an unnamed one)']);
+      expect(avoided(built, 1), where).toEqual([avoidLine('Harbor')]);
       expect(statusOf(report(built), 'unspoken_names'), where).toBe('WARN');
       expect(report(built).passed, where).toBe(true);
     }
@@ -621,6 +663,8 @@ describe('a good plan is not refused for how it is written (KI-996)', () => {
       ['Ten Minutes of Panic', 'Panic spreads from table to table.', 'Panic'],
       ['A Shadow of Suspicion', 'Suspicion falls on the clerk.', 'Suspicion'],
       ['Total Silence', 'Silence falls over the inn.', 'Silence'],
+      ['The Fakerson Affair', 'Fakerson opened the door (test).', 'Fakerson'],
+      ['Envy Takes Over', 'Envy falls on the clerk.', 'Envy'],
     ] as const) {
       const built = titled(title, line);
       expect(unspoken(built), title).toEqual([word]);
