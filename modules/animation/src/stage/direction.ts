@@ -2,13 +2,17 @@ import { CAST_BASES, CastKey, DEFAULT_RECENT_YEARS, anchorsFor, castHead, groupW
 import sharp from 'sharp';
 import { z } from 'zod';
 import { DEFAULT_VISUAL_POLICY, PRESENTER_NEVER_PAINTED, cartoonWithoutGuide, cutOutExamples, dramaticLight, flatLook, isPresenter, lookWords, presenterDescribed, stagesCharts, stagesMaps, stagingRules, visualPolicy, withArticle, type VisualPolicy } from '../visual-policy.ts';
-import { LETTERING_WORDS, MAP_SET_DESCRIPTION, castKeyOf, characterProblem, chartMarkOf, choreographed, coherentGroups, isChartSet, isMapSet, placesOf, PLAIN_NOTE, planCharactersOf, plainCharacter, plainNote, plainPerson, plainThing, playersOf, presenterSubject, setNeedOf, stagedChart, stagedMap, subjectsPlayed, unseenOf, wordsOver } from './plan.ts';
+import { LETTERING_WORDS, MAP_SET_DESCRIPTION, castKeyOf, characterProblem, chartMarkOf, choreographed, coherentGroups, isChartSet, isMapPicture, isMapSet, placesOf, PLAIN_NOTE, planCharactersOf, plainCharacter, plainNote, plainPerson, plainThing, playersOf, presenterSubject, setNeedOf, stagedChart, stagedMap, subjectsPlayed, unseenOf, wordsOver } from './plan.ts';
 import { isFictional } from '@docengine/storyboard';
-import { kindDrawingsFor } from './kinds.ts';
+import { NOT_THE_THING, singular, tokensOf } from './closeups.ts';
+import { drawingThing, kindDrawingsFor, oneOf, storyThings, type Particular } from './kinds.ts';
+import { kindMentions, largeKindsNamed } from './place-words.ts';
+import { VEHICLE_KINDS, isRoom, vehicleKindOf } from './places.ts';
 import { plainWords } from './plain-words.ts';
 import { drawnAs, splitGroup } from './rules.ts';
-import { largeKindOf } from './scale.ts';
-import { bareKey, numberedKey, ownKey, ownNeed, ownPerson } from './story-keys.ts';
+import { HEAD_END, anyThing, beforeEnd, drawnAsOf, endsIn, inTheHand, largeKindOf, largeThingOf } from './scale.ts';
+import { likelySizeOf, onlyDescribes, realSizeOf, thingHead } from './scale.ts';
+import { bareKey, isNewStory, numberedKey, ownKey, ownNeed, ownPerson } from './story-keys.ts';
 import type { CastIndex, CastPlan, CastPlanCharacter, ShotInput, StageWord, SubjectInput, UnseenPerson } from './types.ts';
 
 /**
@@ -66,6 +70,23 @@ export const LARGE_OBJECTS_RULE =
  */
 export const FLIGHT_OBJECTS_RULE =
   "- THE ONE THING THAT FLIES IS AN AIRCRAFT (the one exception to \"never flying\" above): a helicopter, an aeroplane, an airship or a hot-air balloon the story shows in the air is the same one prop it is on the ground, cast for every shot that shows it, flying or standing (the choreographer flies it across the open sky of an outdoor set). A vehicle the story moves (it arrives, leaves, drives off, lands or takes off) is always a prop and never part of a set's picture: describe the set it stands in without it.";
+
+/**
+ * Four rules a new story's art director is told (KI-981, SW-203); story 1's request keeps its words. A painting was
+ * among the things that are never drawn, and stories 2 to 4 are thefts of things; a prop was said to be something a
+ * character can hold, so a horse, a statue or a safe was left to the set or drawn knee-high (SURFACE-3, SURFACE-5); a
+ * place was described as a whole, and its people then stood small in one corner of it (RHYTHM-1); and one person at two
+ * ages was drawn as two strangers (COSTUME-5). The people in the rule for places are told to this text model only: a
+ * description that named them would paint them into the empty place.
+ */
+export const PAINTING_RULE =
+  'A painting the story steals or handles is a prop: a framed picture, never a portrait with a face.';
+export const BIG_THINGS_RULE =
+  '- OTHER BIG THINGS TOO: an animal, a statue, a display case, a safe, a bed or a tree the story does something with is a prop on the floor behind the people as well, named plainly for what it is, with its real sizeVsPerson (a safe 0.5, a horse 1, a statue 1.1).';
+export const PLACE_PART_RULE =
+  'Describe the part of the place where the action happens, as seen from where its people stand. The description itself names the place and its things only, never those people: it is painted empty.';
+export const SAME_PERSON_RULE =
+  'the SAME PERSON: keep their face, skin and features, and change only their age, hair and clothes.';
 
 /**
  * The art director's rule for map shots where the channel stages its maps (stagesMaps, PILOT-FIX-5a): story 1's third
@@ -267,10 +288,11 @@ export function storyLook(
 /**
  * The art director's system prompt: the channel (identity.descriptor), its
  * look and its visual policy (light and shading, costume, who is on stage)
- * from the guide version's profile. `_newStory` (KI-978): the story files its
- * drawings under its own tag; given by the render, and printed nowhere yet.
+ * from the guide version's profile. `newStory` (KI-978): the story files its
+ * drawings under its own tag; with staging rules it is told four rules more
+ * (KI-981, PAINTING_RULE and its neighbours), and any other prompt is as it was.
  */
-export function artDirectionSystemPrompt(guide: ChannelStyleGuideContent, anchored: { character: boolean; set: boolean }, _newStory = false): string {
+export function artDirectionSystemPrompt(guide: ChannelStyleGuideContent, anchored: { character: boolean; set: boolean }, newStory = false): string {
   const rules = guide.rules.filter((r) => r.area === 'visual' || r.area === 'other').map((r) => `- ${r.text}`).join('\n');
   const v = visualPolicy(guide.profile);
   const examples = cutOutExamples(v);
@@ -287,6 +309,7 @@ export function artDirectionSystemPrompt(guide: ChannelStyleGuideContent, anchor
   const people = !!stagingRules(guide.profile)?.people && v.presence !== 'every-scene';
   // Who plays whom (KI-793), where code keeps each character to its own shots: a channel with staging rules.
   const staged = stagingRules(guide.profile) !== null;
+  const fresh = staged && newStory;
   // Few sets made story 1 cut back to one office (CUT-2): with people on stage, the sets follow the action instead.
   const reuse = people
     ? 'One set for each place the action happens, and the same set each time the story comes back to it.'
@@ -312,10 +335,15 @@ export function artDirectionSystemPrompt(guide: ChannelStyleGuideContent, anchor
     ? `\n- THE CARTOON'S DEVICES NEED THEIR PROPS: a shot that weighs a price or compares two things gets BOTH things as props and a balance scale (a prop, sizeVsPerson 0.5) to stand between them; a shot about one object alone gets that object as a prop (${people ? "held up or stared at by the shot's people, or resting on the floor or a table in front of them" : 'it is shown large on an insert card, or resting on a table or the floor of its set'}), with its real sizeVsPerson.`
     : '';
   // A vehicle at its real size (PILOT-FIX-5a): story 1's third render drew its cars as toys at the people's feet.
-  const large = cartoonWithoutGuide(v) ? `\n${LARGE_OBJECTS_RULE}\n${FLIGHT_OBJECTS_RULE}` : '';
+  const large = cartoonWithoutGuide(v) ? `\n${LARGE_OBJECTS_RULE}\n${FLIGHT_OBJECTS_RULE}${fresh ? `\n${BIG_THINGS_RULE}` : ''}` : '';
   // A map shot is a scene in a painted map set where the channel stages its maps (PILOT-FIX-5a), and a chart or a
   // timeline a scene in a place of the story where it stages those (PILOT-FIX-6).
   const maps = `${stagesMaps(guide) ? `\n${MAP_SET_RULE}` : ''}${stagesCharts(guide) ? `\n${CHART_SET_RULE}` : ''}`;
+  // A painting may be stolen (KI-981): only what is no thing at all is never one, by the same words as notAThing.
+  const shine = 'reflection, light, window glow or anything abstract: the stage cannot draw those as an object.';
+  const never = fresh
+    ? `Never a scan, page, view, ${shine} ${PAINTING_RULE}`
+    : `Never a scan, page, painting, portrait, record, view, ${shine}`;
   return `You are the art director of ${withArticle(v.descriptor)}. Before anything is drawn, you design the CAST of one video: the characters, props and sets its shots need.
 
 THE LOOK: ${guide.visualStyle.promptFragment}. Banned looks: ${guide.visualStyle.bannedLooks.join(', ') || 'none'}.
@@ -329,8 +357,8 @@ RULES
 - A REAL person (marked REAL PERSON) is never given a likeness: basis REAL_LABELLED with a genericFigure (a generic ${v.periodCostume ? 'period ' : ''}figure that does not name them); they get a name label on screen. Real groups and roles are GENERIC. A FICTION subject is FICTION.
 ${UNSEEN_RULE}
 - Reuse an item from the library index (reuse: true, its exact key) when it fits; otherwise reuse: false and a new key (lowercase words joined by "-").
-- Props: single PHYSICAL objects a character can hold, carry or put on a table (${examples ? 'a jug, a pipe, a coin purse, a slate, a bulb' : 'a cup, a lamp, a book, a tool, a box'}), each with sizeVsPerson: its height as a share of a standing person's (${examples ? 'a coin 0.04, a pipe 0.12, a jug 0.2, a chest 0.4' : 'a coin 0.04, a cup 0.1, a lamp 0.2, a chest 0.4'}). Never a part of a place (a window, door, wall, fireplace, bridge, building): those belong in the set. Never a scan, page, painting, portrait, record, view, reflection, light, window glow or anything abstract: the stage cannot draw those as an object. No people, no hands, no writing.
-- ${sets}${devices}${large}${maps}
+- Props: single PHYSICAL objects a character can hold, carry or put on a table (${examples ? 'a jug, a pipe, a coin purse, a slate, a bulb' : 'a cup, a lamp, a book, a tool, a box'}), each with sizeVsPerson: its height as a share of a standing person's (${examples ? 'a coin 0.04, a pipe 0.12, a jug 0.2, a chest 0.4' : 'a coin 0.04, a cup 0.1, a lamp 0.2, a chest 0.4'}). Never a part of a place (a window, door, wall, fireplace, bridge, building): those belong in the set. ${never} No people, no hands, no writing.
+- ${sets}${fresh ? ` ${PLACE_PART_RULE}` : ''}${devices}${large}${maps}
 - ${presence}
 ${staged ? `- ${ALSO_PLAYS_RULE}\n` : ''}- Keep the cast small: only what the shots need.
 
@@ -365,20 +393,43 @@ function subjectBrief(s: SubjectInput): string {
   return `- ${s.key} ${s.spec.name} (${s.spec.kind.toLowerCase()}, ${k}): ${parts.join('; ')}`;
 }
 
-/** The art director's brief of one video. `newStory` (KI-978): as the system prompt has it, and printed nowhere yet. */
+/**
+ * The subjects who are one person of the research at several times (KI-981, COSTUME-5), a line for each such person:
+ * the boy and the man he became were two rows of the cast with nothing that says they are one. Never a group's
+ * members, who share the group's cast id and are several people.
+ */
+function samePeople(subjects: readonly SubjectInput[]): string[] {
+  const byId = new Map<string, string[]>();
+  for (const s of subjects) {
+    if (s.spec.kind !== 'CHARACTER' || !s.spec.castId || s.spec.castKind === 'REAL_GROUP') continue;
+    byId.set(s.spec.castId, [...(byId.get(s.spec.castId) ?? []), s.key]);
+  }
+  const one = [...byId.values()].filter((keys) => keys.length > 1);
+  return one.map((keys) => `- ${keys.join(' and ')} are ${SAME_PERSON_RULE}`);
+}
+
+/**
+ * The art director's brief of one video. `newStory` (KI-978): with it, each shot's line says what the storyboard
+ * promises it shows (KI-981, LOOK-1: a shot whose must-show names a crowbar had no crowbar to stage), and the subjects
+ * who are one person are said to be. Only where people are in every shot (`people`: a channel with staging rules, as
+ * for the system prompt's new rules); any other brief is as it was.
+ */
 export function artDirectionPrompt(a: { title: string; period: string; shots: readonly ShotInput[]; words: readonly StageWord[]; subjects: readonly SubjectInput[]; cast: CastIndex; people?: boolean; story?: string; newStory?: boolean }): string {
   const staged = a.shots.filter(choreographed);
+  const fresh = !!a.newStory && !!a.people;
   return [
     `VIDEO: ${a.title}`,
     `PERIOD AND PLACE: ${a.period}`,
     '',
     'SUBJECTS (continuity specs)',
     ...(a.subjects.length ? a.subjects.map(subjectBrief) : ['- none']),
+    ...(fresh ? samePeople(a.subjects) : []),
     '',
     `SHOTS TO STAGE (${staged.length})`,
     ...staged.map((s) => {
       const heard = wordsOver(a.words, s).map((w) => w.text).join(' ');
-      return `- ${s.key}: ${s.spec.description} | place: ${s.spec.environment.description}${stagedMap(s) ? ` | MAP of ${placesOf(s).join(', ') || 'the area it names'}: a scene in its map set` : ''}${stagedChart(s) ? ` | ${chartMarkOf(s)} of ${s.spec.dataSpec?.title ?? 'what the narration says'}: a scene in a place of the story, its people acting it out` : ''}${s.spec.objects.length ? ` | objects: ${s.spec.objects.map((o) => o.name).join(', ')}` : ''}${s.subjects.length ? ` | subjects: ${s.subjects.map((x) => x.subjectKey).join(', ')}` : a.people ? ' | subjects: none (cast the people it is told through)' : ''}${s.spec.uncertaintyDevice === 'ABSENCE' ? (a.people ? ' | ABSENCE: told through the people around it' : ' | NO PEOPLE') : ''}${heard ? ` | narration: "${heard.slice(0, 200)}"` : ''}`;
+      const must = fresh ? s.spec.mustShow.map((m) => m.detail.trim().slice(0, 160)).join('; ') : '';
+      return `- ${s.key}: ${s.spec.description} | place: ${s.spec.environment.description}${stagedMap(s) ? ` | MAP of ${placesOf(s).join(', ') || 'the area it names'}: a scene in its map set` : ''}${stagedChart(s) ? ` | ${chartMarkOf(s)} of ${s.spec.dataSpec?.title ?? 'what the narration says'}: a scene in a place of the story, its people acting it out` : ''}${s.spec.objects.length ? ` | objects: ${s.spec.objects.map((o) => o.name).join(', ')}` : ''}${must ? ` | must show: ${must}` : ''}${s.subjects.length ? ` | subjects: ${s.subjects.map((x) => x.subjectKey).join(', ')}` : a.people ? ' | subjects: none (cast the people it is told through)' : ''}${s.spec.uncertaintyDevice === 'ABSENCE' ? (a.people ? ' | ABSENCE: told through the people around it' : ' | NO PEOPLE') : ''}${heard ? ` | narration: "${heard.slice(0, 200)}"` : ''}`;
     }),
     '',
     // KEEP-1 (KI-886): the story's cast so far (keep.ts, storyCastBrief), kept by exact key.
@@ -397,6 +448,75 @@ export function artDirectionPrompt(a: { title: string; period: string; shots: re
  */
 /** Parts of a place: they belong in the set picture, never a loose prop (the floating window of the fifth render). */
 export const FIXTURE = /\b(windows?|panes?|doors?|doorways?|walls?|roofs?|houses?|buildings?|facades?|bridges?|fireplaces?|hearths?|chimneys?|streets?|canals?|stairs?|staircases?|gates?|shops?|taverns?|rooms?|floors?|ceilings?|beams?|shutters?|signboards?)\b/i;
+/** Words for what no object is drawn of, wherever a name holds one: how a channel without staging rules reads it. */
+const NOT_AN_OBJECT = /\b(scan|scans|sourced|page|pages|passage|painting|portrait|engraving|print|record|records|archive|document|reflections?|light|lights|glow|shadows?|view|scene|silhouettes?)\b/i;
+/** The nouns of what no object is drawn of. A painting, a record and a document are things: they can be stolen. */
+const NO_OBJECT = endsIn(
+  'scan page passage archive reflection glow glare gleam shadow view scene silhouette ray',
+  'sunlight moonlight daylight candlelight firelight',
+);
+/** What is missing from a place is a part of it too: a break-in's hole in the roof was painted as a thing. */
+const MISSING = endsIn('hole gap opening skylight');
+/** A light that only shines is no thing; one that is a fitting is ("a street light" has a lamp and a post). */
+const LIGHT = endsIn('light');
+const LIGHT_FITTING = endsIn(
+  '(?:street|traffic|signal|warning|alarm|emergency|flood|spot|flash|head|tail|brake|fog|desk|ceiling)_light',
+  '(?:strip|fairy|string|christmas|runway|landing|navigation|beacon|police|search|stage|studio|neon|exit|work)_light',
+  '(?:night|indicator|strobe|porch|garden)_light',
+);
+
+/**
+ * Why a name is nothing a prop can be drawn of (KI-981, SURFACE-3); null: it is a thing. With staging rules the noun
+ * says it: a window, a page and a shadow are none, "a window grille", "a street light", "the trapdoor lever" and "a
+ * painting" are things. Every word of the key and the name was searched before, so the grille of a stolen window was
+ * refused for a part of a place, and a story about a stolen painting could not have one. `staged` false: as it was.
+ */
+export function notAThing(
+  name: string,
+  policy: { staged: boolean; key?: string } = { staged: true },
+): 'ABSTRACT' | 'PLACE' | null {
+  if (!policy.staged) {
+    const said = `${policy.key ?? ''} ${name}`;
+    return NOT_AN_OBJECT.test(said) ? 'ABSTRACT' : FIXTURE.test(said) ? 'PLACE' : null;
+  }
+  const words = thingHead(name);
+  const head = words.join(' ');
+  // "Sourced" is the storyboard's word for a picture out of an archive, whatever it shows.
+  if (NO_OBJECT.test(head) || words.includes('sourced')) return 'ABSTRACT';
+  if (LIGHT.test(head) && !LIGHT_FITTING.test(head)) return 'ABSTRACT';
+  return FIXTURE.test(words.at(-1) ?? '') || MISSING.test(head) ? 'PLACE' : null;
+}
+
+/** What a painting of the story is drawn from (KI-981): its own words would paint the people in it, or a likeness. */
+export const FRAMED_PICTURE = 'a flat picture frame with a simple coloured landscape inside, no people in it';
+const PAINTED = endsIn('painting portrait engraving etching watercolou?r masterpiece framed_picture');
+/** A canvas is a painting only where that is said with it: "a folded canvas sheet" is a cloth. */
+const CANVAS = endsIn('canvas');
+/** … or where its name says somebody would steal it: code has no other words for the "stolen canvas" it adds. */
+const PRIZED_CANVAS = endsIn('(?:stolen|missing|famous|priceless|valuable|precious|slashed|oil|museum)_canvas');
+const ART = /\b(?:paint(?:ings?|ed)|pictures?|frames?|framed|art|artworks?|portraits?)\b/i;
+/** A painting nobody sees: the story carries it off wrapped, or leaves its frame empty. */
+const NOT_SEEN = new RegExp(
+  '\\b(?:wrapped|parcel|package|rolled|crated?|empty|sack|bag|face down|from (?:behind|the back)' +
+    '|(?:covered|hidden|under) (?:\\w+ ){1,4}(?:blankets?|cloths?|sheets?|tarps?|tarpaulins?|covers?))\\b',
+  'i',
+);
+/** What is said of the painting itself, before what it shows: a woman in an empty street is no empty frame. */
+const ofItself = (text: string): string => text.split(/[,.;:(]|\b(?:of|showing|depicting)\b/i)[0]!;
+/**
+ * Whether a thing is a painting that is seen: by the noun of its name, or of its description's first words. The words
+ * it is drawn from decide whether it is seen, where they call it a painting: "covered in dust" hides no portrait.
+ */
+function isPainting(name: string, description: string): boolean {
+  const painted = (text: string) => {
+    const head = thingHead(text).join(' ');
+    if (PAINTED.test(head) || PRIZED_CANVAS.test(head)) return true;
+    return CANVAS.test(head) && ART.test(`${name} ${description}`);
+  };
+  if (painted(description)) return !NOT_SEEN.test(ofItself(description));
+  return painted(name) && ![name, description].some((x) => NOT_SEEN.test(ofItself(x)));
+}
+
 /** A set that is not a place (a document, a painting): the shot stays in the place before it. */
 export const ABSTRACT_SET = /\b(sourced|scan|scans|page|pages|painting|portrait|engraving|print|document|archive|record)\b/i;
 /**
@@ -411,6 +531,9 @@ export function abstractPlace(name: string): boolean {
   return noun !== 'archive' && ABSTRACT_SET.test(noun);
 }
 export const DEFAULT_PROP_SIZE = 0.2;
+/** From this size on a thing nobody holds is a large one (KI-981), and no taller than the tallest of them. */
+const BIG_FROM = 0.7;
+const BIG_MOST = 1.6;
 /** A prop's size against a person, within sensible bounds (a coin 0.04 … a chest 0.5). */
 export const propSize = (v: number | null | undefined) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(0.6, Math.max(0.04, v)) : DEFAULT_PROP_SIZE);
 
@@ -425,8 +548,11 @@ export const propSize = (v: number | null | undefined) => (typeof v === 'number'
  * group is read from the storyboard's cast kind and the noun of the name (drawnAs); only the writing goes out of an
  * item's words, never the item (plainWords), and an approved item is not read for it; a set is no place only by its own
  * noun; over the limit the third and second members of the groups go first (trimmedCast).
+ *
+ * For a new story it also holds the shots to what they promise (KI-981): the things their must-shows name are drawn
+ * (thingsShown), those named in the narration too where `words` is given, and a place told wide is asked for so.
  */
-export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly ShotInput[]; subjects: readonly SubjectInput[]; cast: CastIndex; visual?: VisualPolicy; people?: boolean; staged?: boolean }): CastPlan {
+export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly ShotInput[]; subjects: readonly SubjectInput[]; cast: CastIndex; visual?: VisualPolicy; people?: boolean; staged?: boolean; words?: readonly StageWord[] }): CastPlan {
   const v = ctx.visual ?? DEFAULT_VISUAL_POLICY;
   const rules = ctx.staged ?? !!ctx.people;
   const notes: string[] = [...out.notes];
@@ -436,6 +562,8 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
   // the index (the story's own), and any other is a new item like any new item, checked as one and drawn under the
   // story's key. Before this a plan that said "the-judge" was handed another story's judge. No story keys: as it was.
   const keys = ctx.cast.keys;
+  // A new story's plan (KI-981) is given the things and the wide places its shots promise; story 1's stays as it was.
+  const fresh = rules && isNewStory(keys);
   const own = (key: string) => ownKey(keys, key);
   const mine = (c: CastPlanCharacter) => ownPerson(keys, c);
   // Who the video never shows (KI-728, SW-058): a subject the art director names that is a person who may be real
@@ -496,6 +624,21 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
     taken.add(key);
     return key;
   };
+  // Nobody is given a key another entry has (KI-981, COSTUME-5): they take a number, before the story's tag. The person
+  // code derived for a subject was left out for it, and the story lost them; two groups of one name shared one drawing.
+  // A second group is numbered by its name ("guards-group-2-1"), for "guards-2" is the first one's second member.
+  const unshared = (people: CastPlanCharacter[]): CastPlanCharacter[] => {
+    if (!people.some((d) => taken.has(d.key))) return people;
+    const group = people[0]!.group;
+    const stem = bareKey(keys, group ?? people[0]!.key).slice(0, 48).replace(/-+$/, '');
+    for (let n = 2; n < 100; n++) {
+      const key = group ? own(`${stem}-group-${n}`) : numberedKey(keys, stem, n);
+      const member = (i: number) => ({ key: own(`${bareKey(keys, key)}-${i + 1}`), group: key });
+      const apart = people.map((d, i) => ({ ...d, ...(group ? member(i) : { key }) }));
+      if (![key, ...apart.map((d) => d.key)].some((k) => taken.has(k))) return apart;
+    }
+    return [];
+  };
   for (const said of out.characters) {
     if (isPresenter(v, said.key, said.name) || presenterSubject(v, said.subjectKey ? subjects.get(said.subjectKey) : undefined)) {
       notes.push(`character "${said.key}" refused: ${PRESENTER_NEVER_PAINTED}`);
@@ -541,7 +684,8 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
       : c.basis !== 'FICTION' && (groupWords(c.name, c.description).length || subject?.spec.castKind === 'REAL_GROUP')
         ? splitGroup(bare, 3, v.periodCostume, coherent).map(mine)
         : [base];
-    const members = split.map((m) => (alsoPlays.length ? { ...m, alsoPlays } : m));
+    const apart = rules && split.some((m) => m.group) ? unshared(split) : split;
+    const members = apart.map((m) => (alsoPlays.length ? { ...m, alsoPlays } : m));
     if (members.length > 1) notes.push(`"${c.name}" is a group: cast as ${members.map((m) => m.name).join(', ')} (one person per character)`);
     const before = characters.length;
     for (const m of members) {
@@ -569,19 +713,18 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
         if (!notes.includes(note)) notes.push(note);
         continue;
       }
-      const all = planCharactersOf(subject, v, rules).map(mine).filter((d) => !taken.has(d.key));
+      const made = planCharactersOf(subject, v, rules).map(mine);
+      const all = rules ? unshared(made) : made.filter((d) => !taken.has(d.key));
       // A group nobody was cast for is one of its people where three would pass the cast's limit (KI-978): the places
       // are the story's own people's.
       const derived = rules && characters.length + all.length > MAX_PLAN_CHARACTERS ? all.slice(0, 1) : all;
       derived.forEach((d) => taken.add(d.key));
       characters.push(...derived);
       const full = derived.length < all.length ? `, one person of ${all.length} (the cast is full)` : '';
-      if (derived.length || !rules) {
-        notes.push(`subject ${subject.key} had no character in the plan: derived from its continuity spec${full}`);
-      } else {
-        const none = `subject ${subject.key} has no character: its key is taken by another entry of the plan`;
-        if (!notes.includes(none)) notes.push(none);
-      }
+      const said = `subject ${subject.key} had no character in the plan: derived from its continuity spec`;
+      const other = rules && derived.length && all !== made ? derived[0]!.key : null;
+      const as = other ? `, as "${other}" (another entry of the plan has the key of their name)` : '';
+      notes.push(`${said}${as}${full}`);
     }
   }
   // Characters must be tellable apart: identical costume + features get a variation.
@@ -594,34 +737,80 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
     }
     seen.set(sig, c.name);
   }
-  const NOT_AN_OBJECT = /\b(scan|scans|sourced|page|pages|passage|painting|portrait|engraving|print|record|records|archive|document|reflections?|light|lights|glow|shadows?|view|scene|silhouettes?)\b/i;
   // A vehicle or another large object at its kind's real size (PILOT-FIX-5a, the cut-out cartoon without a guide): a
   // reused library prop by what the library calls it, so it keeps the size it was planned with in every render that
   // reuses it (the library keeps no size for a prop: its kind travels with its name and description).
+  // Other things have a size of their own too, and one said to be as large as a person is believed where nobody holds
+  // it (KI-981, SURFACE-5): each change is noted, for a wrong size is seen.
   const scaled = cartoonWithoutGuide(v);
-  const sized = (p: CastPlan['props'][number]): CastPlan['props'][number] => {
+  const ON_THE_FLOOR = ', on the floor behind the people';
+  const approvedProp = (p: { key: string; reuse: boolean }) =>
+    p.reuse ? ctx.cast.props.find((x) => x.key === own(p.key)) : undefined;
+  const sized = (p: CastPlan['props'][number], stated = p.sizeVsPerson): CastPlan['props'][number] => {
     if (!scaled) return p;
-    const lib = p.reuse ? ctx.cast.props.find((x) => x.key === p.key) : undefined;
-    const kind = largeKindOf(lib?.name, lib?.description, p.name, p.description);
-    if (!kind) return p;
-    if (Math.abs(kind.size - p.sizeVsPerson) > 1e-9) notes.push(`prop "${p.key}" is a ${kind.kind}: ${kind.size} of a person's height (not ${p.sizeVsPerson}), on the floor behind the people`);
-    return { ...p, sizeVsPerson: kind.size, large: true };
+    const lib = approvedProp(p);
+    const real = realSizeOf(lib?.name, lib?.description, p.name, p.description);
+    if (real) {
+      if (Math.abs(real.size - stated) > 1e-9) {
+        const is = `prop "${p.key}" is ${withArticle(real.kind)}: ${real.size} of a person's height (not ${stated})`;
+        notes.push(`${is}${real.large ? ON_THE_FLOOR : ''}`);
+      }
+      return { ...p, sizeVsPerson: real.size, ...(real.large ? { large: true } : {}) };
+    }
+    if (!(stated >= BIG_FROM)) {
+      const other = Number.isFinite(stated) && p.sizeVsPerson !== stated;
+      if (other) notes.push(`prop "${p.key}": ${p.sizeVsPerson} of a person's height (not ${stated})`);
+      return p;
+    }
+    const hand = inTheHand(lib?.name ?? p.name, `${lib?.description ?? ''} ${p.description}`);
+    if (hand) {
+      const size = hand === 'SMALL' ? DEFAULT_PROP_SIZE : propSize(stated);
+      notes.push(`prop "${p.key}" is a thing people hold: ${size} of a person's height (not ${stated})`);
+      return { ...p, sizeVsPerson: size };
+    }
+    const size = Math.min(BIG_MOST, stated);
+    const cut = size < stated ? ` (not ${stated})` : '';
+    notes.push(`prop "${p.key}": ${size} of a person's height, as the plan says${cut}${ON_THE_FLOOR}`);
+    return { ...p, sizeVsPerson: size, large: true };
   };
+  // A thing code adds is about its real size too (KI-981): nobody has said one, and every one of them was a fifth of a
+  // person tall, the sledgehammer too. Where the library has a drawing of it, by what it calls that.
+  const sizeAdded = (key: string, name: string, description: string): number => {
+    if (!fresh || !scaled) return DEFAULT_PROP_SIZE;
+    const row = ctx.cast.props.find((x) => x.key === key);
+    const real = realSizeOf(row?.name, row?.description, name, description)?.size;
+    return real ?? likelySizeOf(row?.name ?? name) ?? DEFAULT_PROP_SIZE;
+  };
+  const addedAs = (p: CastPlan['props'][number]) =>
+    `prop "${p.key}" added, ${p.sizeVsPerson} of a person's height${p.large ? ON_THE_FLOOR : ''}`;
   const TEXTY = /\b(text|writing|written|words?|letters?|lettering|inscri\w*|label\w*|sign (?:saying|reading)|numbers?|digits?)\b/i;
   // With staging rules only the writing goes out of a thing's words (KI-978), and an approved one is as it was drawn.
   const texty = (p: { description: string }) => !rules && TEXTY.test(p.description);
+  // A painting is a framed picture with nobody in it (KI-981); one the library has stays as it was drawn.
+  const framed = (key: string, name: string, description: string) => {
+    if (!rules || description === FRAMED_PICTURE || !isPainting(name, description)) return description;
+    notes.push(`prop "${key}" is a painting: drawn as a framed landscape, never a picture of a person`);
+    return FRAMED_PICTURE;
+  };
   const props = out.props
     .filter((p) => {
+      // A reused thing is judged by what the library calls it: the art director may name it anew (KI-981).
+      const not = notAThing((rules && approvedProp(p)?.name) || p.name, { staged: rules, key: p.key });
+      const such = `a scan, page, ${rules ? '' : 'painting, '}reflection or light`;
+      const nothing = `not a physical object the stage can show (${such})`;
       if (texty(p)) notes.push(`prop "${p.key}" refused: its description would put text into the picture`);
-      else if (NOT_AN_OBJECT.test(`${p.key} ${p.name}`)) notes.push(`prop "${p.key}" refused: not a physical object the stage can show (a scan, page, painting, reflection or light)`);
-      else if (FIXTURE.test(`${p.key} ${p.name}`)) notes.push(`prop "${p.key}" refused: part of a place (a window, door, wall, building), which belongs in the set, never a loose prop`);
-      return !texty(p) && !NOT_AN_OBJECT.test(`${p.key} ${p.name}`) && !FIXTURE.test(`${p.key} ${p.name}`);
+      else if (not === 'ABSTRACT') notes.push(`prop "${p.key}" refused: ${nothing}`);
+      else if (not === 'PLACE') notes.push(`prop "${p.key}" refused: part of a place (a window, door, wall, building), which belongs in the set, never a loose prop`);
+      return !texty(p) && !not;
     })
     .map((p) => {
-      const approved = p.reuse && ctx.cast.props.some((x) => x.key === own(p.key));
+      const approved = !!approvedProp(p);
       const thing = approved || !rules ? { description: p.description, cut: [] } : plainThing(p.name, p.description);
       if (thing.cut.length) notes.push(plainNote(`prop "${p.key}"`, thing.cut));
-      return sized({ key: approved ? own(p.key) : own(CastKey.safeParse(p.key).success ? p.key : castKeyOf(p.name)), name: p.name, description: thing.description, reuse: approved, sizeVsPerson: propSize(p.sizeVsPerson) });
+      const description = approved ? thing.description : framed(p.key, p.name, thing.description);
+      const key = own(approved || CastKey.safeParse(p.key).success ? p.key : castKeyOf(p.name));
+      const size = propSize(p.sizeVsPerson);
+      return sized({ key, name: p.name, description, reuse: approved, sizeVsPerson: size }, p.sizeVsPerson);
     });
   const staged = new Set(ctx.shots.filter(choreographed).map((s) => s.key));
   // Whether a set is a scan, a page or a painting: by its own noun with staging rules (KI-978), else by any word.
@@ -637,7 +826,7 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
     const around = first ? plainWords(setNeedOf(first, null, v).spec.description).text : '';
     return text || around || `plain ${x.name}`.slice(0, 800);
   };
-  const sets = out.sets
+  const sets: CastPlan['sets'] = out.sets
     .filter((x) => {
       if (rules && abstract(x)) {
         notes.push(`set "${x.key}" refused: "${x.name}" is not a place; its shots are staged where the story is`);
@@ -725,26 +914,77 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
     if (same) same.shots.push(shot.key);
     else sets.push({ key: need.key, name: need.spec.name, description: need.spec.description, reuse: ctx.cast.sets.some((y) => y.key === need.key), shots: [shot.key] });
   }
-  // A shot without people shows its object: a prop for it when the plan has none.
-  for (const shot of ctx.shots.filter(choreographed)) {
-    // A shot whose only people are never shown (KI-728) shows its object too (the helicopter in the sky).
-    const peopleless = shot.spec.uncertaintyDevice === 'ABSENCE' || !shot.subjects.some((x) => subjects.get(x.subjectKey)?.spec.kind === 'CHARACTER' && !unseenSubject(x.subjectKey));
+  // A shot without people shows its object: a prop for it when the plan has none. A shot whose only people are never
+  // shown (KI-728) shows its object too (the helicopter in the sky).
+  const person = (x: ShotInput['subjects'][number]) =>
+    subjects.get(x.subjectKey)?.spec.kind === 'CHARACTER' && !unseenSubject(x.subjectKey);
+  const alone = (shot: ShotInput) => shot.spec.uncertaintyDevice === 'ABSENCE' || !shot.subjects.some(person);
+  const things = storyThings(ctx.subjects);
+  // A new story's are counted with what its other shots promise, below: here, with no limit, they took its places.
+  for (const shot of fresh ? [] : ctx.shots.filter(choreographed).filter(alone)) {
     // "A letter" is a thing to draw like any other where only writing is taken out of the words (KI-978).
     const named = shot.spec.objects.map((o) => o.name.trim());
     const plainly = rules ? named.map((n) => plainWords(n).text) : named.filter((n) => !TEXTY.test(n));
-    const name = plainly.find((n) => n && !NOT_AN_OBJECT.test(n));
-    if (!peopleless || !name) continue;
+    // The first that is a thing (KI-981): a shot of a window and the grille cut out of it shows the grille.
+    const name = plainly.find((n) => n && (rules ? mayBeAdded(n, !stagedMap(shot)) : !NOT_AN_OBJECT.test(n)));
+    if (!name) continue;
     const key = own(castKeyOf(name));
     if (props.some((p) => p.key === key || p.name.toLowerCase() === name.toLowerCase())) continue;
-    if (FIXTURE.test(name)) continue;
-    props.push(sized({ key, name: name.slice(0, 120), description: `a single ${name.slice(0, 200)}${v.periodCostume ? ', a period object' : ''}`, reuse: ctx.cast.props.some((x) => x.key === key), sizeVsPerson: DEFAULT_PROP_SIZE }));
+    if (!rules && FIXTURE.test(name)) continue;
+    // One of the story's helicopters under another of its names is not drawn twice, as two that look different.
+    const x = asThing(name);
+    if (rules && x.kind && props.some((p) => drawnBy(x, p, things))) continue;
+    const single = `a single ${name.slice(0, 200)}${v.periodCostume ? ', a period object' : ''}`;
+    const description = framed(key, name, single);
+    const reuse = ctx.cast.props.some((x) => x.key === key);
+    props.push(sized({ key, name: name.slice(0, 120), description, reuse, sizeVsPerson: DEFAULT_PROP_SIZE }));
   }
   // The story's own things of a kind the plan draws another of, and a staged shot's storyboard names, are drawn too
   // (KIND-1, KI-838): story 1's plan drew the robbers' helicopter only, and its police helicopters were played by it.
-  for (const p of kindDrawingsFor(props, { shots: ctx.shots.filter(choreographed), subjects: ctx.subjects, library: ctx.cast.props }, (name) => own(castKeyOf(name)), notes, (key, n) => own(`${bareKey(keys, key)}-${n}`))) {
+  const story = { shots: ctx.shots.filter(choreographed), subjects: ctx.subjects, library: ctx.cast.props };
+  const nth = (key: string, n: number) => own(`${bareKey(keys, key)}-${n}`);
+  const kin = (of: CastPlan['props'], told: string[]) =>
+    kindDrawingsFor(of, story, (name) => own(castKeyOf(name)), told, nth);
+  if (fresh) {
+    // What the shots show and the plan has no drawing of (KI-981, LOOK-1): the things they promise and the one thing of
+    // each shot with nobody in it, in one list, the most used first, while there is room beside the kin above.
+    const left: ShownThing[] = [];
+    const drawn = [...props, ...kin(props, [])];
+    const { missing, there, refused } = thingsShown({ props: drawn, sets, characters }, ctx, alone, things);
+    for (const x of there) notes.push(`no prop added for "${x.name}" (${x.shots.join(', ')}): ${x.where}`);
+    if (refused.length) notes.push(`${NOT_BY_CODE}${namedWithShots(refused)}`);
+    for (const x of missing) {
+      // The story's other helicopter comes with the first one (KIND-1), in its own colours.
+      if (kin(props, []).some((p) => drawnBy(x, p, things) === 'YES')) continue;
+      const { name, description: words } = asDrawn(x, things);
+      const first = own(castKeyOf(name));
+      const like = { name, description: words, reuse: false, sizeVsPerson: DEFAULT_PROP_SIZE };
+      const asIf = [...props, { key: first, ...like }];
+      if (asIf.length + kin(asIf, []).length > CAST_PLAN_LIMITS.props) {
+        left.push(x);
+        continue;
+      }
+      let key = first;
+      for (let n = 2; props.some((p) => p.key === key); n++) key = nth(first, n);
+      const row = ctx.cast.props.find((y) => y.key === key);
+      const where = `${x.shots.slice(0, 4).join(', ')}${x.shots.length > 4 ? ' and more' : ''}`;
+      const description = row?.description ?? framed(key, name, words);
+      const sizeVsPerson = sizeAdded(key, name, words);
+      const made = sized({ key, name: row?.name ?? name, description, reuse: !!row, sizeVsPerson });
+      const called = x.names.map((n) => `"${n}"`).join(' and ');
+      notes.push(`${addedAs(made)}: the storyboard has ${called} in ${where}, and the plan had no drawing of it`);
+      props.push(made);
+    }
+    // Two notes: a short one for whoever watches the render, and all of them with their shots for its report.
+    const names = left.slice(0, 8).map((x) => x.name).join(', ');
+    if (left.length) notes.push(`${LEFT_THINGS}${names}${left.length > 8 ? ` and ${left.length - 8} more` : ''}`);
+    if (left.length) notes.push(`${ALL_LEFT}${namedWithShots(left)}`);
+  }
+  for (const p of kin(props, notes)) {
     const { large: _large, ...plain } = p;
     props.push(scaled ? p : { ...plain, sizeVsPerson: propSize(p.sizeVsPerson) });
   }
+  if (fresh) for (const x of sets) if (seenWide(x, ctx)) x.view = 'WIDE';
   // The cast's cap (KI-793): story 1's fourth render lost the eleven people code derived for its unplayed subjects (the
   // robbers, the couriers, the appeal judges) without a word, and its choreographer stood others in for them.
   // With staging rules (KI-978) the groups' third and second members go first, never a story's own person before them.
@@ -752,6 +992,489 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
   const over = characters.filter((c) => !cast.includes(c));
   if (over.length) notes.push(`${over.length} character(s) over the cast's ${MAX_PLAN_CHARACTERS} left out: ${over.map((c) => `${c.key}${c.subjectKey ? ` (${c.subjectKey})` : ''}`).join(', ')}`);
   return { source: 'ai', period: out.period, characters: cast, unseen, props, sets, notes };
+}
+
+/** A thing by its name, as things are compared (KI-981). */
+interface NamedThing {
+  name: string;
+  description: string;
+  /** Its noun, as compared (singular), and the large kind it is, where it is one. */
+  noun: string;
+  kind: string | null;
+}
+/** A thing the storyboard says a shot shows, which the plan has no drawing of (KI-981). */
+interface ShownThing extends NamedThing {
+  shots: string[];
+  /** Everything those shots call it. */
+  names: string[];
+  /** The shot's must-show or its words name it; else it is the one thing of a shot with nobody in it. */
+  promised: boolean;
+}
+
+/** Opens the plan's short note of what there was no room for: whoever watches the render is told it (planTold). */
+const LEFT_THINGS = `the shots name more things than a plan's ${CAST_PLAN_LIMITS.props}, left out: `;
+/** Opens the note of all of them, with their shots: the short one names eight, and the rest stood nowhere. */
+const ALL_LEFT = 'every thing left out for want of room, with its shots: ';
+/** Opens the note of what a shot must show and code makes no drawing of by itself (mayBeAdded). */
+const NOT_BY_CODE = 'not drawn by code (writing, a graphic, a person, furniture or a part of its place): ';
+const namedWithShots = (things: readonly { name: string; shots: readonly string[] }[]): string =>
+  things.map((x) => `"${x.name}" (${x.shots.join(', ')})`).join(', ');
+
+/** Where or how: what follows a word that says how a thing is left. */
+const LEFT_HOW =
+  '(?=\\s*(?:$|[^\\sa-z])|\\s+(?:on|in|at|by|near|under|beside|behind|inside|outside|across|along|against|into|onto' +
+  '|over|through|from|for|to|with|without|as|like|between|among|above|below|beneath|mid|next|around|round|up|down' +
+  '|out|off|away|back|still|half|high|low|open|shut|closed|upright|aloft|overhead|there|nearby|alone|together|loose' +
+  '|loosely|sideways|flat|broken|empty|ready|and|while|held|hanging|standing|lying|an?|the|his|her|their|its|two' +
+  '|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty)\\b)';
+/**
+ * Where an object's name goes on to say where it is or how it is left ("Sledgehammer on the seat, its head wet"). A
+ * word that says how it is left does so only before a where or a how: before the thing's own noun it belongs to its
+ * name ("tall standing lamp", "glass sliding door"), which was cut to "tall" and "glass" there.
+ */
+const PLACED = new RegExp(
+  '[,;:([]|\\s[-\u2013\u2014]\\s|\\s(?:on|in|at|by|near|under|beside|behind|inside|outside|across|along|against|into' +
+    '|onto|over|through|from|for|that|which|where|while|whose|and|carrying|seen|showing|marking|warning of)\\b' +
+    '|\\s(?:held|carried|worn|lying|resting|parked|standing|leaning|hanging|sliding|lowered|raised|frozen|still)\\b' +
+    LEFT_HOW,
+  'gi',
+);
+/** What is written on it, in words plainWords leaves of a name ("a report with an 'Illustration' label"). */
+const LABELLED = /\swith\b[^,;]*\b(?:labels?|tags?|captions?|stickers?|logos?)\b.*$/i;
+/** Two or more of a thing, by the first word of its name. */
+const COUNTED = /^(?:two|three|four|five|six|seven|eight|nine|ten|several|many|some|both|\d+)\b/i;
+
+/** Nouns of an object list that code makes no prop of by itself: what is written or drawn over a picture, … */
+const NOT_ADDED = endsIn(
+  'sign signpost label caption headline title placard logo number date name text word subtitle blink face',
+  'inset arc marker dot tick route outline diagram graph icon pictogram starburst',
+  'timeline circle path trail border background backdrop bubble split half overlay highlight stripe',
+  // … what is a place or belongs in its picture, …
+  'balcony road ground sky skyline yard courtyard hangar forest treeline wood field corridor hallway lobby atrium hall',
+  'pad helipad spot hole gap entrance exit opening kerb pavement sidewalk platform stage landscape city town village',
+  'station airport depot bank museum office warehouse garage tunnel sea water river lake shore island hill mountain',
+  'sun moon snow rain smoke dust fire flame explosion fence railing pillar column escalator lift elevator',
+  'interior exterior skylight',
+  // … and who is in it: people are cast, never drawn as things.
+  'man men woman women person people figure officer guard police pilot driver boy girl child children crowd group crew',
+  'team staff hand head body arm finger eye victim thief robber judge reader clerk cashier owner worker soldier',
+);
+/**
+ * Nouns of a graphic, and of a thing just as well. A shot with nobody in it that names one shows it, as it did: it has
+ * nothing else to show. With people in the shot it is taken for a graphic, unless its words say more (A_THING).
+ */
+const OR_A_GRAPHIC = endsIn('sheet tag star arrow line pin panel chart map barrier');
+const A_GRAPHIC = /\b(?:dotted|dashed|waypoint|route|time|border|location|map (?:pin|line|tag|arrow))\b/;
+/**
+ * Nouns of both lists after a word that makes them a thing somebody can steal, break or trip over (KI-981): an "alarm
+ * panel" was left out, and nothing said so, because a "panel" is a part of a split picture.
+ */
+const A_THING = endsIn(
+  '(?:alarm|control|fuse|instrument|switch|solar|security|electrical|button)_panel (?:flip|wall|eye)_chart',
+  '(?:paper|folded|treasure|road|street|tourist|printed|torn|rolled|old|drawn|pocket|wall)_map',
+  '(?:washing|clothes|fishing|zip|tow)_line (?:rolling|safety|drawing|bowling|hat|hair|tie|firing|grenade)_pin',
+  '(?:bed|dust|metal|steel|plastic|glass|baking|music)_sheet (?:sheriff|tin|throwing|ninja)_star',
+  '(?:price|luggage|baggage|ear|dog|ankle|security|electronic|toe)_tag (?:wooden|flaming|burning|poisoned)_arrow',
+  '(?:metal|steel|crowd|crash|police|traffic|parking|road|security|ticket)_barrier',
+  '(?:key|note|writing|ink|stamp|mouse|knee|helmet)_pad (?:piggy|power)_bank (?:scissor|chair)_lift',
+  '(?:card|barcode|fingerprint|badge|chip)_reader (?:toy|tin|lead|terracotta|wooden|stone)_soldier',
+  '(?:wax|stone|bronze|gold|golden|jade|wooden|marble|clay|action|porcelain)_figure',
+  '(?:robot|robotic|mechanical)_(?:arm|hand) (?:glass|false)_eye screw_driver',
+  '(?:mannequin|dummy|statue|stone|marble|bronze|shrunken|sculpted)_head (?:mannequin|wooden|false|stone)_hand',
+);
+/** Furniture that stands in the picture of its place: only the art director makes a prop of it. */
+const FURNITURE = endsIn('table desk chair bench shelf shelve counter');
+/** A card that only holds words ("a place card", "a date card"); a playing card and a key card are things. */
+const WORD_CARD = endsIn('(?:place|name|date|time|title|caption|year|number|info|text|label|board)_card');
+
+/** An object of the storyboard's list as a thing to draw: without its writing, and without where or how it is left. */
+export function thingNamed(object: string): string {
+  const said = plainWords(object).text.replace(LABELLED, '').trim().replace(/^(?:an?|the)\s+/i, '');
+  // A sign that is still in it stands between words that describe the thing: "old, worn boots".
+  return beforeEnd(said, PLACED).replace(/\s*[,()]+\s*/g, ' ').trim().slice(0, 120);
+}
+
+/** One of a thing, though its word ends as several do. */
+const ONE_IN_S = /^(?:canvas|atlas|lens)$/;
+/** Whether a name is of one thing: not "two gold bars", "sacks of cash" or "zip ties". */
+function isOne(name: string): boolean {
+  const noun = thingHead(name).at(-1) ?? '';
+  return !COUNTED.test(name) && (singular(noun) === noun || ONE_IN_S.test(noun));
+}
+
+/**
+ * Whether code may make a prop of an object by its name (KI-981): a thing, and none of the above. `alone`: it is the
+ * object of a shot with nobody in it.
+ */
+function mayBeAdded(name: string, alone = false): boolean {
+  const words = thingHead(name);
+  const noun = words.at(-1) ?? '';
+  const head = words.join(' ');
+  if (noun.length < 3 && noun !== 'tv') return false;
+  if (!A_THING.test(head)) {
+    if (NOT_ADDED.test(head) || WORD_CARD.test(head) || groupWords(noun).length) return false;
+    if (OR_A_GRAPHIC.test(head) && (!alone || A_GRAPHIC.test(head))) return false;
+  }
+  // "White with a blue band" names no thing at all.
+  if (onlyDescribes(head)) return false;
+  return !notAThing(name);
+}
+
+/** The large kinds a text names by the word for the thing itself ("police helicopters", never "a helicopter pad"). */
+const kindsIn = (text: string): string[] => kindMentions(text).flatMap((m) => (m.head ? [m.kind] : []));
+
+/**
+ * One word for a thing whose last part is said for it as well ("he lifts the hammer" of a sledgehammer, "the phone" of
+ * a telephone). Read as its two parts, so that it is that thing with a word of its own. A closed list: any long word
+ * that ended in a short one was taken for it, and a microphone counted as drawn where the plan had a phone.
+ */
+const IN_FULL = new RegExp(
+  '^(sledge|claw|tele|smart|cell|wrist|pocket|hand|suit|brief|chain|pick|news|paint|tool|strong|cash|tea|coffee)' +
+    '(hammer|phone|watch|bag|case|saw|axe|paper|brush|box|cup|pot)$',
+);
+const tokensIn = (text: string): { said: string; word: string }[] =>
+  // "TV" is written out: a word of two letters is not compared.
+  tokensOf(text.replace(/\bTV(s?)\b/gi, 'television$1')).flatMap(({ said, word }) => {
+    const [, first, last] = IN_FULL.exec(word) ?? [];
+    if (!first || !last) return [{ said, word }];
+    return [{ said: first, word: first }, { said: said.slice(first.length), word: last }];
+  });
+const wordsIn = (text: string): string[] => tokensIn(text).map((t) => t.word);
+/** Nouns that say nothing after the thing's own: a "GPS unit" and a "GPS device" are a GPS. */
+const NO_NOUN = /^(?:unit|set|device)$/;
+/** The noun a name or a description is about, as compared: "Violin case" is a case, and no violin. */
+const nounOf = (text: string): string => {
+  const words = wordsIn(thingHead(text).join(' '));
+  return words.findLast((w) => !NO_NOUN.test(w)) ?? words.at(-1) ?? '';
+};
+/** A thing by its name, as code adds it. */
+const asThing = (name: string, period = ''): NamedThing => ({
+  name,
+  description: `${isOne(name) ? 'a single ' : ''}${name}${period}`,
+  noun: nounOf(name),
+  kind: largeKindOf(name)?.kind ?? null,
+});
+
+/** Whether some words name a thing: by its noun, or its large kind. */
+function namesThing(x: Pick<NamedThing, 'noun' | 'kind'>, text: string): boolean {
+  return wordsIn(text).includes(x.noun) || (!!x.kind && kindsIn(text).includes(x.kind));
+}
+
+/** The words of a thing's name that tell it apart from another of its noun. */
+const marksOfThing = (name: string, noun: string): string[] =>
+  wordsIn(name).filter((w) => w !== noun && !NOT_THE_THING.has(w) && !COUNTED.test(w));
+
+/** Whether two things of one noun are told apart: each by words of its own, none of them said of the other. */
+function toldApart(x: Pick<NamedThing, 'name' | 'noun'>, p: { name: string; description: string }): boolean {
+  const [mine, its] = [marksOfThing(x.name, x.noun), marksOfThing(p.name, x.noun)];
+  if (!mine.length || !its.length) return false;
+  const [ofIt, ofMine] = [new Set(wordsIn(`${p.name} ${p.description}`)), new Set(wordsIn(x.name))];
+  return !mine.some((w) => ofIt.has(w)) && !its.some((w) => ofMine.has(w));
+}
+
+const isVehicle = (kind: string | null | undefined): boolean => !!kind && VEHICLE_KINDS.has(kind);
+/** What any vehicle of its kind is called, and how one is left: such a word tells none of them apart. */
+const ANY_VEHICLE = new Set(
+  [
+    'vehicle car automobile van truck lorry bus train plane aeroplane airplane aircraft helicopter boat ship',
+    'motorbike motorcycle parked waiting standing idling landed hovering flying moving moored',
+  ].flatMap((w) => w.split(' ')),
+);
+/** Whose a vehicle is by its paint, each in its words: one that is not said to be the police's never plays theirs. */
+const LIVERIES = [
+  'police patrol squad swat',
+  'ambulance paramedic',
+  'fire',
+  'taxi taxicab',
+  'army military',
+  'coastguard rescue',
+  'security armoured armored cash bullion',
+  'post postal mail',
+  'prison',
+  'press',
+].map((w) => w.split(' '));
+const COLOUR =
+  /^(?:black|white|gr[ae]y|silver|red|green|blue|yellow|orange|brown|pink|purple|cream|beige|navy|gold|golden)$/;
+/** How a vehicle looks, or what became of it: a body, a make. Whose it is, such a word does not say. */
+const VEHICLE_LOOK = new RegExp(
+  '^(?:estate|saloon|hatchback|coupe|suv|jeep|limousine|transit|panel|sport|family|burnt|burning|smoking|speeding' +
+    '|volvo|saab|bmw|audi|ford|mercedes?|volkswagen|toyota|renault|peugeot|citroen|fiat|skoda|opel|vauxhall|nissan' +
+    '|honda|mazda|jaguar|porsche|ferrari|bell|eurocopter|airbus|boeing|cessna)$',
+);
+
+/** The story's own vehicle some words name (KIND-1); undefined: none of them, or not which. */
+const storysOwn = (d: { name: string; description: string }, things: readonly Particular[]): Particular | undefined => {
+  const is = drawingThing({ key: '', name: d.name, description: d.description }, things)?.key;
+  return things.find((t) => t.key === is);
+};
+/**
+ * The words a thing is drawn from. A vehicle is drawn once and staged as often as a shot has it: "two police
+ * helicopters" were two in one picture. One of the story's own is drawn in its own words and colours, as KIND-1 does.
+ */
+function asDrawn(x: NamedThing, things: readonly Particular[]): { name: string; description: string } {
+  if (!isVehicle(x.kind)) return x;
+  const t = storysOwn(x, things);
+  const name = oneOf(t ?? { name: x.name, several: !isOne(x.name) }).replace(/^the\s+/i, '').slice(0, 120);
+  const colours = (t?.palette ?? []).slice(0, 3).join(' and ');
+  return { name, description: `a single ${name}${colours ? `, ${colours}` : ''}` };
+}
+
+/**
+ * Whether a vehicle of the plan is the one a shot names. Two of the story's own are told apart by the story (KIND-1).
+ * Else by their words: a police car is no getaway car, an ambulance no van, and a white van no black one. MAYBE: no
+ * word says it is another and none that it is the same. An art director told to name a car by its look calls the
+ * "getaway car" a "dark blue estate car", and a second one would be another car in every shot of it; so the plan's is
+ * taken for it, and a note says so.
+ */
+function sameVehicle(
+  x: NamedThing,
+  p: { name: string; description: string },
+  things: readonly Particular[],
+): 'YES' | 'MAYBE' | null {
+  const kind = largeKindOf(p.name, p.description)?.kind;
+  if (!kind) return null;
+  const [sort, its] = [largeThingOf(x.name), largeThingOf(p.name, p.description)];
+  const any = [sort, its].some((t) => !!t && anyThing(kind, t));
+  // "A getaway vehicle" may be a van too; any other is what its own word says.
+  if (x.noun !== 'vehicle' && (kind !== x.kind || (sort !== its && !any))) return null;
+  const [subject, drawn] = [storysOwn(x, things), storysOwn(p, things)];
+  if (subject && drawn) return subject === drawn ? 'YES' : null;
+  const head = (text: string) => wordsIn(thingHead(text).join(' '));
+  const marks = (name: string) =>
+    head(name).filter((w) => !ANY_VEHICLE.has(w) && !NOT_THE_THING.has(w) && !COUNTED.test(w));
+  const painted = (words: string[]) => LIVERIES.filter((l) => l.some((w) => words.includes(w)));
+  const said = wordsIn(`${p.name} ${p.description}`);
+  const livery = painted(marks(x.name));
+  if (livery.length && !painted(said).some((l) => livery.includes(l))) return null;
+  // "The van" may be the police's; "the stolen van" is not.
+  const others = painted([...marks(p.name), ...head(p.description)]);
+  if (!livery.length && others.length && marks(x.name).length) return null;
+  // What is left to tell them apart: a patrol car is the police car, a Danish police car no Swedish one.
+  const left = (name: string) => marks(name).filter((w) => !livery.some((l) => l.includes(w)));
+  const [mine, theirs] = [left(x.name), left(p.name)];
+  const shared = mine.some((w) => said.includes(w)) || theirs.some((w) => mine.includes(w));
+  if (!mine.length || !theirs.length || shared) return 'YES';
+  const whose = (d: { name: string; description: string }, words: string[]) =>
+    !drawnAsOf(d.name, d.description) && words.some((w) => !VEHICLE_LOOK.test(w) && !onlyDescribes(w));
+  const coloured = (words: string[]) => words.some((w) => COLOUR.test(w));
+  return (whose(x, mine) && whose(p, theirs)) || (coloured(mine) && coloured(said)) ? null : 'MAYBE';
+}
+
+/** What a thing is full of, by its name: "sacks of cash" show the cash, "the case of the violin" no violin. */
+const FULL_OF = new RegExp(
+  '\\b(?:bag|sack|box|crate|case|suitcase|barrel|bottle|jar|tray|cart|trolley|chest|basket|bucket|tin)(?:e?s)?' +
+    '\\s+(?:full\\s+)?of\\s+(?!(?:an?|the)\\s)(.+)$',
+  'i',
+);
+
+/**
+ * Whether a drawing is of a thing the storyboard names: of a vehicle, the one it says (sameVehicle); of any other
+ * thing, one of its noun that is not told apart ("a cash box" is no "decoy box"). Its noun, not any word of the
+ * drawing's name: a violin counted as drawn where the plan had a "violin case", and a safe where it had the key.
+ */
+function drawnBy(
+  x: NamedThing,
+  p: { name: string; description: string },
+  things: readonly Particular[] = [],
+): 'YES' | 'MAYBE' | null {
+  if (p.name.trim().toLowerCase() === x.name.toLowerCase()) return 'YES';
+  if (!x.noun) return null;
+  const kind = largeKindOf(p.name, p.description)?.kind;
+  const [mine, its] = [isVehicle(x.kind), isVehicle(kind)];
+  if (mine || its) return mine && its ? sameVehicle(x, p, things) : null;
+  if ([p.name, p.description].some((t) => nounOf(t) === x.noun) && !toldApart(x, p)) return 'YES';
+  // "Street lamp" and "lamp post", "luggage cart" and "luggage trolley": one kind by two nouns, and a word in common.
+  const words = new Set(wordsIn(x.name).filter((w) => !NOT_THE_THING.has(w) && !onlyDescribes(w)));
+  if (kind && kind === x.kind && nounOf(p.name) !== x.noun && wordsIn(p.name).some((w) => words.has(w))) return 'YES';
+  const inside = FULL_OF.exec(p.name)?.[1] ?? '';
+  const holds = nounOf(inside) === x.noun && !toldApart(x, { name: inside, description: p.description });
+  return holds ? 'YES' : null;
+}
+
+/** The drawing of a thing among some: the one its words say, else one that may be it. */
+const drawingOf = <P extends { name: string; description: string }>(
+  x: NamedThing,
+  drawings: readonly P[],
+  things: readonly Particular[] = [],
+): P | undefined =>
+  drawings.find((p) => drawnBy(x, p, things) === 'YES') ?? drawings.find((p) => drawnBy(x, p, things));
+
+/** The plan's drawing of a thing a new story's shot names, under whatever name the plan has it (KI-981). */
+export const plannedThing = (plan: Pick<CastPlan, 'props'>, object: string): CastPlan['props'][number] | undefined => {
+  const name = thingNamed(object);
+  return name ? drawingOf(asThing(name), plan.props) : undefined;
+};
+
+/**
+ * Whether a place, or what somebody wears, has a thing in its words already: one of its noun that is not told apart
+ * from it. Any "box" in the vault's words hid the cash box the story is about. "Safe deposit boxes" are no "metal cash
+ * box", and several with no words of their own ("bags on a belt") are not the "black duffel bag"; one is ("a safe").
+ */
+function isThere(x: Pick<NamedThing, 'name' | 'noun' | 'kind'>, text: string): boolean {
+  const mine = marksOfThing(x.name, x.noun);
+  const phrases = text.toLowerCase().split(/[^\w\s'\u2019-]/).flatMap((c) => c.split(HEAD_END));
+  const named = phrases.flatMap((phrase) => {
+    const words = tokensIn(phrase);
+    const at = words.findIndex((w) => w.word === x.noun);
+    // "A box office" has no box; "boxes stacked high" are boxes, and "a GPS unit" is a GPS.
+    const next = words[at + 1]?.said;
+    if (at < 0 || (next && !NO_NOUN.test(next) && !/(?:ing|ed)$/.test(next))) return [];
+    const marks = marksOfThing(words.slice(0, at + 1).map((w) => w.said).join(' '), x.noun);
+    return [{ marks, several: words[at]!.said !== words[at]!.word }];
+  });
+  if (!named.length) return !!x.kind && kindsIn(text).includes(x.kind);
+  return named.some(({ marks, several }) => {
+    if (!mine.length) return true;
+    return marks.length ? marks.some((w) => mine.includes(w)) : !several;
+  });
+}
+
+/** What somebody does to a thing that then moves; the thing is named after it ("carries the painting"). */
+const TAKES = new RegExp(
+  '\\b(?:steal|hold|carry|grab|lift|pick|take|swing|drag|throw|push|pull)(?:e?s|ing|ed)?\\b' +
+    '|\\b(?:stole|held|carries|carried|taking|took|grabb(?:ed|ing)|dragg(?:ed|ing)|threw|swung)\\b',
+  'i',
+);
+/** Said of the thing itself: that it is held, carried or stolen ("the stolen painting", "a bag over his shoulder"). */
+const IN_HAND = new RegExp(
+  '\\b(?:stolen|held|carried|taken|(?:under|in|over|on) (?:(?:the )?\\w+[\u2019\']s|his|her|their|one|both|an) ' +
+    '(?:arms?|hands?|shoulders?|back|grip|lap))\\b',
+  'i',
+);
+/** Where a must-show goes on to another thing: "he holds the phone beside the filing cabinet" holds no cabinet. */
+const ELSEWHERE = new RegExp(
+  '[.;]|,(?!\\s*(?:held|carried|stolen|tucked)\\b)|\\b(?:beside|behind|near|next to|in front of|above|below|while|as' +
+    '|from|out of|into|onto|against|(?:in|on|at|over|under|with) (?:an?|the)\\b(?! \\w+[\u2019\']s\\b))\\b',
+  'i',
+);
+
+/**
+ * Whether some words have a thing in somebody's hands or stolen: then it is a thing of the story, whatever its place
+ * has. Never for a word said of another thing ("a glass pyramid and the stolen helicopter").
+ */
+const isHandled = (x: Pick<NamedThing, 'noun' | 'kind'>, words: string): boolean =>
+  words.split(ELSEWHERE).some((part) => {
+    const takes = TAKES.exec(part);
+    if (takes && namesThing(x, part.slice(takes.index))) return true;
+    return part.split(/\band\b/i).some((of) => namesThing(x, of) && IN_HAND.test(of));
+  });
+
+/**
+ * The things the staged shots show and the plan does not draw (KI-981, LOOK-1), the one in the most shots first and of
+ * equals the promised one. A shot promises an object of the storyboard's own list which its must-show, its stressed
+ * words or its narration (`words`) names: the choreographer stages only what is in the plan, so a shot that must show
+ * the crowbar was staged without one, and the picture's check found it missing after the shot was paid for. A shot with
+ * nobody in it (`alone`) shows its first thing, promised or not. The two were two lists, and the first, with no limit,
+ * filled the plan with things of one shot each before the most used promised one had its turn.
+ *
+ * Not one that the shot's place has in its picture, or that its people wear, unless the shot has it held, carried or
+ * stolen; nor one a vehicle of the plan is taken for: `there` names those, for the notes. `refused`: what code makes
+ * no drawing of by itself (mayBeAdded).
+ */
+function thingsShown(
+  plan: Pick<CastPlan, 'props' | 'sets' | 'characters'>,
+  ctx: {
+    shots: readonly ShotInput[];
+    subjects: readonly SubjectInput[];
+    visual?: VisualPolicy;
+    words?: readonly StageWord[];
+  },
+  alone: (shot: ShotInput) => boolean,
+  things: readonly Particular[],
+): { missing: ShownThing[]; there: (ShownThing & { where: string })[]; refused: ShownThing[] } {
+  const period = (ctx.visual ?? DEFAULT_VISUAL_POLICY).periodCostume ? ', a period object' : '';
+  // Who and where the story is about, by their nouns: "the courier" and "the vault" are no props of its shots.
+  const cast = ctx.subjects.filter((s) => !['VEHICLE', 'OBJECT', 'PRODUCT', 'DOCUMENT'].includes(s.spec.kind));
+  const others = new Set(cast.map((s) => singular(castHead(s.spec.name).at(-1) ?? '')));
+  const out: ShownThing[] = [];
+  const had: (ShownThing & { where: string })[] = [];
+  const refused: ShownThing[] = [];
+  /** One line for a thing of one name (and of one reason), with all its shots. */
+  const put = <T extends ShownThing>(list: T[], x: T, as: (y: T) => boolean = () => true) => {
+    const same = list.find((y) => y.name.toLowerCase() === x.name.toLowerCase() && as(y));
+    if (!same) list.push(x);
+    else if (!same.shots.includes(x.shots[0]!)) same.shots.push(x.shots[0]!);
+  };
+  for (const shot of ctx.shots.filter(choreographed)) {
+    const heard = wordsOver(ctx.words ?? [], shot).map((w) => w.text).join(' ');
+    const must = shot.spec.mustShow.map((m) => m.detail);
+    const said = [...must, ...(shot.emphasis ?? []).map((e) => e.text), heard].join('. ');
+    const place = plan.sets.find((s) => s.shots.includes(shot.key));
+    const here = new Set(shot.subjects.map((s) => s.subjectKey));
+    const people = plan.characters.filter((c) => subjectsPlayed(c).some((k) => here.has(k)));
+    const worn = people.map((c) => c.costume).join('. ');
+    const objects = shot.spec.objects.flatMap((o) => {
+      const name = thingNamed(o.name);
+      return name ? [{ said: o.name, name }] : [];
+    });
+    const empty = alone(shot);
+    const only = empty ? objects.find((o) => mayBeAdded(o.name, !stagedMap(shot))) : undefined;
+    for (const object of objects) {
+      const { name } = object;
+      const thing = asThing(name, period);
+      const promised = namesThing(thing, said);
+      // A shot with nobody and none it may show says so of all of them: its picture is its place alone.
+      if (!promised && object !== only && (!empty || only)) continue;
+      const x: ShownThing = { ...thing, shots: [shot.key], names: [name], promised };
+      if (object !== only && others.has(x.noun)) continue;
+      const drawing = drawingOf(x, plan.props, things);
+      if (drawing) {
+        const where = `the plan's "${drawing.name}" is taken for it`;
+        if (drawnBy(x, drawing, things) === 'MAYBE') put(had, { ...x, where }, (y) => y.where === where);
+        continue;
+      }
+      const handled = object === only || [object.said, ...must].some((words) => isHandled(x, words));
+      const inPlace = !!place && isThere(x, `${place.name}. ${place.description}`);
+      if (object !== only && (!mayBeAdded(name) || FURNITURE.test(x.noun))) {
+        if (!inPlace) put(refused, x);
+        continue;
+      }
+      if (!handled && (inPlace || isThere(x, worn))) {
+        const where = inPlace ? `its place "${place!.key}" has one in its words` : 'its people wear one';
+        put(had, { ...x, where }, (y) => y.where === where);
+        continue;
+      }
+      const same = drawingOf(x, out, things);
+      if (!same) {
+        out.push(x);
+        continue;
+      }
+      if (!same.shots.includes(shot.key)) same.shots.push(shot.key);
+      if (!same.names.some((n) => n.toLowerCase() === name.toLowerCase())) same.names.push(name);
+      same.promised ||= promised;
+    }
+  }
+  const most = (a: ShownThing, b: ShownThing) =>
+    b.shots.length - a.shots.length || Number(b.promised) - Number(a.promised);
+  return {
+    missing: out.sort(most),
+    there: had.filter((x) => !drawingOf(x, out, things)),
+    refused,
+  };
+}
+
+/**
+ * Whether a place is asked for as one wide view (KI-981, RHYTHM-1): a map, a place whose words say a vehicle stands in
+ * it, and one where a shot shows a vehicle, on the ground or in the air. The others are the part where their people
+ * stand (PLACE_PART_RULE), which leaves a helicopter no room; into a plain room none ever comes.
+ */
+function seenWide(
+  set: CastPlan['sets'][number],
+  ctx: { shots: readonly ShotInput[]; subjects: readonly SubjectInput[] },
+): boolean {
+  const here = ctx.shots.filter((s) => choreographed(s) && set.shots.includes(s.key));
+  if (isMapPicture(set) || here.some(stagedMap)) return true;
+  const vehicle = (kind: string | null | undefined) => !!kind && VEHICLE_KINDS.has(kind);
+  if ([...largeKindsNamed(set.name, set.description).keys()].some(vehicle)) return true;
+  if (isRoom(`${set.name}. ${set.description}`)) return false;
+  const things = new Map(ctx.subjects.flatMap((s) => (s.spec.kind === 'VEHICLE' ? [[s.key, s.spec]] : [])));
+  return here.some((s) => {
+    const shown = [...s.subjects.map((x) => things.get(x.subjectKey)), ...s.spec.objects];
+    // What the shot must show counts where its picture's own words have it too: "a card shows the helicopter" has none.
+    const seen = new Set(kindsIn(s.spec.description));
+    const must = s.spec.mustShow.flatMap((m) => kindsIn(m.detail)).filter((kind) => seen.has(kind));
+    return shown.some((x) => x && vehicle(vehicleKindOf(x.name))) || must.some(vehicle);
+  });
 }
 
 /** In how many choreographed shots each subject is staged (a background subject is not). */
@@ -822,11 +1545,12 @@ export function planTold(notes: readonly string[], staged: readonly string[] = [
   return [
     ...(plain ? [`writing taken out of the words of ${plain} drawing(s)`] : []),
     ...(refused ? [`${refused} item(s) of the plan refused (the report says why)`] : []),
+    ...notes.filter((n) => n.startsWith(LEFT_THINGS)),
   ];
 }
 
 /** The plan code derives from the continuity specs when the art director cannot be asked. */
-export function derivedCastPlan(ctx: { shots: readonly ShotInput[]; subjects: readonly SubjectInput[]; cast: CastIndex; period: string; visual?: VisualPolicy; people?: boolean; staged?: boolean }): CastPlan {
+export function derivedCastPlan(ctx: { shots: readonly ShotInput[]; subjects: readonly SubjectInput[]; cast: CastIndex; period: string; visual?: VisualPolicy; people?: boolean; staged?: boolean; words?: readonly StageWord[] }): CastPlan {
   const plan = checkCastPlan({ period: ctx.period, characters: [], props: [], sets: [], unseen: [], notes: [] }, ctx);
   for (const c of plan.characters) if (ctx.cast.characters.some((x) => x.key === c.key)) c.reuse = true;
   return { ...plan, source: 'derived', notes: ['derived from the storyboard continuity specs (no art director call)', ...plan.notes.filter((n) => !n.startsWith('subject '))] };

@@ -165,8 +165,12 @@ function keysIn(value: unknown, out = new Set<string>()): Set<string> {
 }
 const needKeys = (scenes: ReturnType<typeof staged>['scenes']) => [...new Set(scenes.flatMap((x) => [...x.needs, ...(x.fallback?.needs ?? [])]).map((n) => (n.kind === 'pose' ? n.character : n.key)))].sort();
 const planKeys = (p: CastPlan) => [...p.characters, ...p.props, ...p.sets].map((x) => x.key).sort();
-/** A value with the story's tag taken off every string: what it would be were its keys plain. */
-const plain = <T>(value: T, tag = TAG): T => JSON.parse(JSON.stringify(value).split(`-${tag}`).join('')) as T;
+/**
+ * A value with the story's tag taken off every string: what it would be were its keys plain. Without the wide view of a
+ * place too, which a new story's plan asks for and no other has (KI-981).
+ */
+const plain = <T>(value: T, tag = TAG): T =>
+  JSON.parse(JSON.stringify(value).split(`-${tag}`).join('').replaceAll(',"view":"WIDE"', '')) as T;
 const actorsOf = (scenes: ReturnType<typeof staged>['scenes']) => scenes.map((x) => ((x.params as { actors?: unknown[] }).actors ?? []).length);
 
 describe('KEYGUARD-1: a new story on a library that holds another story under the same plain keys', () => {
