@@ -7,6 +7,7 @@ import { FLOOR_LABEL_MAX } from './place.ts';
 import { aloftAt } from './flight.ts';
 import type { SpriteAspect } from './motion.ts';
 import { FLOOR_Y, FRAME_ASPECT, flies, isInsertCard, pictured } from './rules.ts';
+import { restingBox, standsFrom, topsOf, type FlatTops, type PropTop } from './prop-tops.ts';
 import { onTheFloor, type LargeProps } from './scale.ts';
 import { STAGED_ADULT } from './set-scale.ts';
 import { SEEN_SCALE, brought, setOffFrom } from './prop-cuts.ts';
@@ -27,6 +28,8 @@ import { SEEN_SCALE, brought, setOffFrom } from './prop-cuts.ts';
  * - A large object (a vehicle, a big piece of furniture: LargeProps, PILOT-FIX-5a)
  *   stands on the floor, never on a table: every key of it on the floor line,
  *   behind the actors, under its own size cap.
+ * - In a new story a prop with a flat top (a table, a safe, a crate) that stands in the scene is a surface too
+ *   (KI-983, prop-tops.ts): what is staged over it lies on it, is drawn over it and goes where it goes.
  * - The cut-out cartoon's reading also says where the set's people STAND (KI-694):
  *   their feet line, the stretch of floor they can use and how tall a standing
  *   adult is drawn there. The floor line is then that feet line, so what is set
@@ -104,6 +107,8 @@ export interface Surface {
   y: number;
   x0: number;
   x1: number;
+  /** The top of a prop (KI-983, prop-tops.ts): from when that prop stands there (ms). Absent: painted in the place. */
+  since?: number;
 }
 /**
  * Where a set's people stand (KI-694), as shares of the picture: `y` their feet line, `x0`–`x1` the stretch of floor
@@ -193,6 +198,11 @@ export interface SetSurfaces {
    * by the reading of the picture it had. Absent: read before this was kept (read again once).
    */
   from?: string;
+  /**
+   * The story's props with a flat top (KI-983, prop-tops.ts): in each scene, those that stand in it are surfaces beside
+   * the painted ones. Never stored: they are the story's, not the picture's. Absent: a story told before this.
+   */
+  tops?: FlatTops;
 }
 
 /** The surfaces call's system prompt; the picture is named as the channel draws its sets (History & Economics: a cartoon background). */
@@ -422,6 +432,119 @@ const farAside = (from: number, to: number, s: SetSurfaces | null): string => {
   return `, ${round3(moved)} of the frame to the side of where it was staged (more than half a person)`;
 };
 
+/** A set's surfaces with the tops of the props standing in a scene beside the painted ones (KI-983). */
+export function withTops(s: SetSurfaces | null, p: Pick<RenderStageParams, 'props' | 'shapes'>): SetSurfaces | null {
+  if (!s?.tops) return s;
+  const { tops, ...painted } = s;
+  return { ...painted, surfaces: [...s.surfaces, ...topsOf(p, tops)] };
+}
+
+/** How wide a prop is drawn, a share of the frame's width, and how wide a table it needs (as restingPlace has it). */
+const drawnWidth = (prop: StageProp, aspect?: SpriteAspect): { width: number; needs: number } => {
+  const shape = aspect?.(prop.sprite);
+  const width = shape ? (prop.height * shape) / FRAME_ASPECT : widthOf(prop.height);
+  return { width, needs: Math.max(width, widthOf(prop.height)) };
+};
+
+/** The least share of a thing's width a prop's top must be to hold it: a crate stands on another as wide as itself. */
+const HOLDS = 0.9;
+
+/** Where a thing `height` tall and `width` wide lies on the tops of one prop: on the one nearest x with room for it. */
+function lyingOn(tops: readonly PropTop[], x: number, height: number, w: { width: number; needs: number }) {
+  const aside = (t: PropTop) => Math.max(t.x0 - x, x - t.x1, 0);
+  // Wide enough for it, and not so high that it would lie above the picture.
+  const top = tops
+    .filter((t) => t.x1 - t.x0 >= w.needs * HOLDS && t.y - height > 0.02)
+    .sort((a, b) => aside(a) - aside(b))[0];
+  if (!top) return null;
+  const room = Math.max(0, (top.x1 - top.x0 - w.width) / 2);
+  const middle = (top.x0 + top.x1) / 2;
+  const cx = Math.min(middle + room, Math.max(middle - room, x));
+  return { x: round3(cx), y: round3(top.y - height / 2), on: top.label, line: top.y };
+}
+
+/** A thing whose foot is staged within this share of a piece of furniture's height from its foot is on its floor. */
+const AT_ITS_FOOT = 1 / 3;
+
+/**
+ * Where a small thing staged at `at` lies on a prop (KI-983), or null: on none. Only on one it stands over, by the
+ * furniture as it was staged (`moved`: how far each was moved since, which the thing on it is too); never one it was
+ * staged at the foot of, nor one that comes only after it. Of two, the one whose top is nearer to where it was staged;
+ * and a table painted there is nearer still where its top is.
+ */
+function onAProp(
+  prop: StageProp,
+  at: { atMs: number; x: number; y: number },
+  s: SetSurfaces | null,
+  p: Pick<RenderStageParams, 'props' | 'shapes'>,
+  moved: ReadonlyMap<string, number> = new Map(),
+): { x: number; y: number; on: string } | null {
+  if (!s?.tops) return null;
+  const w = drawnWidth(prop, s.tops.aspect);
+  const half = prop.height / 2;
+  // A y may be given as the thing's middle or as the line it lies on.
+  const off = (line: number) => Math.min(Math.abs(line - half - at.y), Math.abs(line - at.y));
+  const all = topsOf(p, s.tops).filter((t) => t.of !== prop.id && t.since <= at.atMs);
+  const spots = p.props.flatMap((host) => {
+    const tops = all.filter((t) => t.of === host.id);
+    if (!tops.length) return [];
+    const box = restingBox(host, s.tops!.aspect);
+    const x = at.x + (moved.get(host.id) ?? 0);
+    if (x < box.x0 || x > box.x1 || at.y + half > box.y1 - (box.y1 - box.y0) * AT_ITS_FOOT) return [];
+    const spot = lyingOn(tops, x, prop.height, w);
+    return spot ? [spot] : [];
+  });
+  const best = spots.sort((a, b) => off(a.line) - off(b.line))[0];
+  if (!best) return null;
+  const painted = s.surfaces.some(
+    (t) => at.x >= t.x0 && at.x <= t.x1 && t.x1 - t.x0 >= w.needs && off(t.y) < off(best.line),
+  );
+  return painted ? null : { x: best.x, y: best.y, on: best.on };
+}
+
+/** The highest a thing that rests is drawn among the props: behind the people, who stand in front of the furniture. */
+const RESTS_AT_MOST = 9;
+
+/**
+ * What lies on a prop is drawn over it (KI-983), and both behind the people as before: a letter staged before the
+ * table it lies on would be hidden behind the table's top.
+ */
+function drawnOver(props: readonly StageProp[], s: SetSurfaces | null, shapes: RenderStageParams['shapes']): StageProp[] {
+  const out = [...props];
+  if (!s?.tops) return out;
+  const tops = topsOf({ props: out, shapes }, s.tops);
+  if (!tops.length) return out;
+  const hostOf = out.map((prop) => {
+    const on = topUnder(prop, prop.keys.at(-1)!, tops);
+    return on ? out.findIndex((x) => x.id === on.of) : -1;
+  });
+  const inFront = (n: number, h: number) => out[n]!.zIndex > out[h]!.zIndex || (out[n]!.zIndex === out[h]!.zIndex && n > h);
+  if (hostOf.every((h, n) => h < 0 || inFront(n, h))) return out;
+  // How many things lie on one another above it: a crate on a crate with a letter on top has two.
+  const above = (n: number): number => Math.max(0, ...hostOf.map((h, m) => (h === n ? 1 + above(m) : 0)));
+  const stacked = out.map((_, n) => n).filter((n) => hostOf[n]! >= 0 || hostOf.includes(n));
+  // From the ground up: each host low enough for what is above it, then each thing over its host.
+  for (const n of stacked.sort((a, b) => above(b) - above(a))) {
+    // One that is thrown or dropped onto it is drawn in front of everyone, as it was.
+    const thrown = out[n]!.placement === 'moves';
+    const zIndex = thrown ? out[n]!.zIndex : Math.min(out[n]!.zIndex, RESTS_AT_MOST - above(n));
+    const h = hostOf[n]!;
+    out[n] = { ...out[n]!, zIndex: h < 0 ? zIndex : Math.max(zIndex, out[h]!.zIndex + 1) };
+  }
+  return out;
+}
+
+/** The prop's top one of a thing's keys lies on (its foot on it, its middle over it), or undefined. */
+const topUnder = (prop: StageProp, k: StageProp['keys'][number], tops: readonly PropTop[]): PropTop | undefined =>
+  tops.find(
+    (t) =>
+      t.of !== prop.id &&
+      t.since <= k.atMs &&
+      Math.abs(k.y + (prop.height * (k.scale ?? 1)) / 2 - t.y) <= REST_TOLERANCE &&
+      k.x >= t.x0 - 0.02 &&
+      k.x <= t.x1 + 0.02,
+  );
+
 /**
  * Every prop of a scene settled: a resting prop sits on the surface under it,
  * a moving prop that stops inside the frame lands on one. Resting props go
@@ -430,18 +553,23 @@ const farAside = (from: number, to: number, s: SetSurfaces | null): string => {
  * rests or drives. A thing in the air (KI-802) is the flight pass's, as placed,
  * and a thought bubble's picture of a thing (KI-805) is the bubble's, where it is
  * in it. `aspect`: the drawings' own shapes, for how wide each thing is (KI-983).
- * Returns what moved.
+ * With the story's flat-topped props (SetSurfaces.tops, KI-983) the furniture is set down first, then what is staged
+ * over it from the ground up, so a letter lies on the table's top. Returns what moved.
  */
 export function settleProps(p: RenderStageParams, s: SetSurfaces | null, travel = false, large?: Pick<LargeProps, 'sprites'>, aspect?: SpriteAspect): { params: RenderStageParams; notes: string[] } {
   // An insert card has no floor and no furniture: its object is shown in the middle of the card.
   if (isInsertCard(p)) return { params: p, notes: [] };
-  const notes: string[] = [];
+  // What stands so far, and how far aside each thing was set down from where it was staged: what lies on it goes along.
+  const stood: StageProp[] = [];
+  const moved = new Map<string, number>();
+  const here = () => ({ props: stood, shapes: p.shapes });
   // How wide a thing is drawn across the frame, where its drawing's shape is known (else about as wide as it is tall).
-  const spotFor = (prop: StageProp, x: number) => {
+  const spotFor = (prop: StageProp, at: StageProp['keys'][number]) => {
     const shape = aspect?.(prop.sprite);
-    return restingPlace(x, prop.height, s, false, shape ? (prop.height * shape) / FRAME_ASPECT : undefined);
+    const width = shape ? (prop.height * shape) / FRAME_ASPECT : undefined;
+    return onAProp(prop, at, s, here(), moved) ?? restingPlace(at.x, prop.height, s, false, width);
   };
-  const props: StageProp[] = p.props.map((prop) => {
+  const settled = (prop: StageProp, notes: string[]): StageProp => {
     if (flies(prop) || pictured(p, prop)) return prop;
     if (large?.sprites.has(prop.sprite)) {
       const floored = onTheFloor(prop, s?.floorY ?? FLOOR_Y);
@@ -458,7 +586,7 @@ export function settleProps(p: RenderStageParams, s: SetSurfaces | null, travel 
     const keys = [...prop.keys];
     if (placement === 'rests') {
       const last = keys[keys.length - 1]!;
-      const spot = spotFor(prop, last.x);
+      const spot = spotFor(prop, { ...last, atMs: keys[0]!.atMs });
       if (Math.abs(spot.y - last.y) > 0.01 || Math.abs(spot.x - last.x) > 0.01) notes.push(`prop ${prop.id} rests on ${spot.on}${farAside(last.x, spot.x, s)}`);
       return { ...prop, keys: [{ atMs: keys[0]!.atMs, x: spot.x, y: spot.y, rotation: 0 }], arc: 0, zIndex: Math.min(prop.zIndex, 9) };
     }
@@ -470,7 +598,7 @@ export function settleProps(p: RenderStageParams, s: SetSurfaces | null, travel 
       for (let i = 0; i < keys.length - (lands ? 1 : 0); i++) {
         const k = keys[i]!;
         if (k.y < 0) continue;
-        const line = nearestLine(k.x, k.y, prop.height, s);
+        const line = nearestLine(k.x, k.y, prop.height, thereAt(withTops(s, here()), k.atMs));
         if (line !== null && Math.min(Math.abs(line - k.y), Math.abs(line + prop.height / 2 - k.y)) <= ON_LINE && Math.abs(line - k.y) > 0.001) {
           keys[i] = { ...k, y: line };
           along = true;
@@ -479,12 +607,26 @@ export function settleProps(p: RenderStageParams, s: SetSurfaces | null, travel 
       if (along) notes.push(`prop ${prop.id} moves along the floor or a table top`);
     }
     if (!lands) return along ? { ...prop, keys } : prop;
-    const spot = spotFor(prop, last.x);
+    const spot = spotFor(prop, last);
     keys[keys.length - 1] = { ...last, x: spot.x, y: spot.y, rotation: Math.round((last.rotation ?? 0) / 180) * 180 };
     notes.push(`prop ${prop.id} lands on ${spot.on}${farAside(last.x, spot.x, s)}`);
     return { ...prop, keys, landing: prop.landing ?? 'bounce' };
-  });
-  return { params: { ...p, props }, notes };
+  };
+  // The large objects first, then the rest from the ground up: what a thing lies on stands before it is set down.
+  const foot = (prop: StageProp) => prop.keys[prop.keys.length - 1]!.y + prop.height / 2;
+  const isLarge = (prop: StageProp) => Number(!!large?.sprites.has(prop.sprite));
+  const order = p.props.map((_, n) => n);
+  order.sort((a, b) => isLarge(p.props[b]!) - isLarge(p.props[a]!) || foot(p.props[b]!) - foot(p.props[a]!) || a - b);
+  const said = p.props.map((): string[] => []);
+  const props = [...p.props];
+  for (const n of order) {
+    const staged = p.props[n]!;
+    const set = settled(staged, said[n]!);
+    props[n] = set;
+    stood.push(set);
+    moved.set(set.id, set.keys[set.keys.length - 1]!.x - staged.keys[staged.keys.length - 1]!.x);
+  }
+  return { params: { ...p, props: drawnOver(props, s, p.shapes) }, notes: said.flat() };
 }
 
 /** How near a key of a straight path may be to the floor or a table top to be set on it (a share of the frame). */
@@ -496,6 +638,10 @@ const ON_LINE = 0.1;
  * boxes beside a man's hand). A thrown or tossed object has an arc.
  */
 const travels = (prop: StageProp) => (prop.placement ?? 'rests') === 'moves' && !(prop.arc > 0) && prop.attachTo === undefined;
+
+/** The surfaces that are there at a moment: a table that is a prop only once it stands (KI-983). */
+const thereAt = (s: SetSurfaces | null, atMs: number): SetSurfaces | null =>
+  s && s.surfaces.some((t) => (t.since ?? 0) > atMs) ? { ...s, surfaces: s.surfaces.filter((t) => (t.since ?? 0) <= atMs) } : s;
 
 /** The centre y of a prop resting on each line under x (the floor, the top of each surface over x). */
 function linesAt(x: number, height: number, s: SetSurfaces | null): number[] {
@@ -651,10 +797,13 @@ export const REST_TOLERANCE = 0.012;
  * a thing in the air (KI-802) is where the flight pass put it: in the open sky
  * of its set's picture, or standing on the ground where it takes off or lands.
  * A thought bubble's picture of a thing (KI-805) is the bubble's, at the
- * bubble's size: a helicopter someone thinks of is in order there.
+ * bubble's size: a helicopter someone thinks of is in order there. The tops of
+ * the story's furniture standing in the scene (SetSurfaces.tops, KI-983) are
+ * surfaces beside the set's own, from when it stands there.
  */
-export function propIssues(p: RenderStageParams, s: SetSurfaces | null, maxHeight?: number, travel = false, large?: LargeProps): PropIssue[] {
+export function propIssues(p: RenderStageParams, on: SetSurfaces | null, maxHeight?: number, travel = false, large?: LargeProps): PropIssue[] {
   if (isInsertCard(p)) return [];
+  const s = withTops(on, p);
   const floor = s?.floorY ?? FLOOR_Y;
   const issues: PropIssue[] = [];
   for (const prop of p.props) {
@@ -677,7 +826,7 @@ export function propIssues(p: RenderStageParams, s: SetSurfaces | null, maxHeigh
     // lands on aside; a key above the frame is where a drop starts.
     if (travel && travels(prop)) {
       const way = inFrame(last.x, last.y) ? prop.keys.slice(0, -1) : prop.keys;
-      const air = way.find((k) => k.y >= 0 && !linesAt(k.x, prop.height, s).some((y) => Math.abs(y - k.y) <= REST_TOLERANCE));
+      const air = way.find((k) => k.y >= 0 && !linesAt(k.x, prop.height, thereAt(s, k.atMs)).some((y) => Math.abs(y - k.y) <= REST_TOLERANCE));
       if (air) {
         issues.push({ prop: prop.id, kind: 'floats', why: `it would travel through the air: on its way it is at x ${round3(air.x)}, y ${round3(air.y)}, on no floor or table top (a car, a cart, a box or a bag moves along the floor, or is carried in a pose; only a thrown object arcs)` });
         continue;
@@ -687,7 +836,7 @@ export function propIssues(p: RenderStageParams, s: SetSurfaces | null, maxHeigh
     if (p.shapes.some((sh) => sh.kind === 'bubble' && Math.abs(last.x - sh.x) <= sh.w / 2 && Math.abs(last.y - sh.y) <= sh.h / 2)) continue;
     const bottom = last.y + prop.height / 2;
     const onFloor = Math.abs(bottom - floor) <= REST_TOLERANCE;
-    const onSurface = (s?.surfaces ?? []).some((surf) => Math.abs(bottom - surf.y) <= REST_TOLERANCE && last.x >= surf.x0 - 0.02 && last.x <= surf.x1 + 0.02);
+    const onSurface = (thereAt(s, last.atMs)?.surfaces ?? []).some((surf) => Math.abs(bottom - surf.y) <= REST_TOLERANCE && last.x >= surf.x0 - 0.02 && last.x <= surf.x1 + 0.02);
     if (!onFloor && !onSurface) {
       issues.push({ prop: prop.id, kind: 'floats', why: `it would hang in mid-air: its bottom is at y ${round3(bottom)}, on no surface of the set (the floor line is at ${round3(floor)})` });
     }
@@ -719,10 +868,163 @@ export function groundProps(p: RenderStageParams, s: SetSurfaces | null, maxHeig
   const left = propIssues(params, s, maxHeight, travel, large);
   if (left.length) {
     const out = new Set(left.map((i) => i.prop));
-    params = { ...params, props: params.props.filter((x) => !out.has(x.id)) };
+    const without = { ...params, props: params.props.filter((x) => !out.has(x.id)) };
     for (const id of out) notes.push(`prop ${id} left out: ${left.find((i) => i.prop === id)!.why}`);
+    // What lay on one left out is set down where it is (KI-983).
+    const down = restacked(params, without, s);
+    params = down.params;
+    notes.push(...down.notes);
   }
   return { params, notes, caught };
+}
+
+/** What a prop is where it comes to rest, but for when: whether a step moved it, or drew it at another size. */
+const restingAs = (prop: StageProp) => {
+  const last = prop.keys[prop.keys.length - 1]!;
+  return [last.x, last.y, prop.height * (last.scale ?? 1), !!prop.flip].join('|');
+};
+
+/** How near someone a table stands (share of the frame, between their drawings) to be the one they are drawn at. */
+const BESIDE = 0.1;
+
+/**
+ * A table drawn with the person who sits or works at it is not doubled by the same one as a prop beside them (KI-983):
+ * the prop is left out of the shot, with a note. Only one of the same name (a desk is no kitchen table) that stands
+ * there all through, beside someone who is at theirs as long as they are on stage. One that a thing of the shot lies on
+ * is kept: the thing the story put there would have nothing to lie on.
+ */
+export function tablesOnce(p: RenderStageParams, s: SetSurfaces | null): { params: RenderStageParams; notes: string[] } {
+  const { posed, aspect } = s?.tops ?? {};
+  if (!posed?.size || isInsertCard(p)) return { params: p, notes: [] };
+  const tops = topsOf(p, s!.tops);
+  const at = p.actors.flatMap((a) => {
+    const drawn = new Set(a.poses.map((x) => posed.get(x.sprite)));
+    const [table] = drawn;
+    const half = (a.height * (aspect?.(a.poses[0]!.sprite) ?? 0.8)) / FRAME_ASPECT / 2;
+    return drawn.size === 1 && table ? [{ table, x0: a.x - half - BESIDE, x1: a.x + half + BESIDE }] : [];
+  });
+  const notes: string[] = [];
+  const props = p.props.filter((prop) => {
+    const own = tops.filter((t) => t.of === prop.id && t.since === 0);
+    if (!own.length) return true;
+    const name = own[0]!.label.replace(/ \d+$/, '');
+    const box = restingBox(prop, aspect);
+    const same = at.find((a) => name.split(' ').at(-1) === a.table && box.x1 > a.x0 && box.x0 < a.x1);
+    if (!same || p.props.some((x) => x.id !== prop.id && x.keys.some((k) => topUnder(x, k, own)))) return true;
+    notes.push(`prop ${prop.id} left out: the ${same.table} is drawn with the person who uses it (KI-983)`);
+    return false;
+  });
+  return notes.length ? { params: { ...p, props }, notes } : { params: p, notes };
+}
+
+/**
+ * What lies on a prop goes where a later step put that prop (KI-983; `before` and `after`: the scene either side of the
+ * step). The builder moves furniture after it is settled (out from under the captions, clear of the narrator's corner
+ * and of other large objects), and the letter hung in the air where the table had been. A thing whose furniture is no
+ * longer there, or that a step moved off it, is set down on the painted table or the floor under it. `after` itself
+ * where nothing is to be done, always for a story told before this.
+ */
+export function restacked(before: RenderStageParams, after: RenderStageParams, s: SetSurfaces | null): { params: RenderStageParams; notes: string[] } {
+  if (!s?.tops || isInsertCard(after)) return { params: after, notes: [] };
+  const notes: string[] = [];
+  const tops = topsOf(before, s.tops);
+  const was = new Map(before.props.map((x) => [x.id, x]));
+  const props = [...after.props];
+  const down = (prop: StageProp, k: StageProp['keys'][number]) => {
+    const spot = restingPlace(k.x, prop.height * (k.scale ?? 1), s, false, drawnWidth(prop, s.tops!.aspect).width);
+    return { key: { ...k, x: spot.x, y: spot.y }, on: spot.on };
+  };
+  const foot = (x: StageProp) => x.keys[x.keys.length - 1]!.y + x.height / 2;
+  const order = props.map((_, n) => n).sort((a, b) => foot(was.get(props[b]!.id) ?? props[b]!) - foot(was.get(props[a]!.id) ?? props[a]!));
+  for (const n of order) {
+    const prop = props[n]!;
+    const prev = was.get(prop.id);
+    const lay = prev?.keys.map((k) => topUnder(prev, k, tops)) ?? [];
+    // One that lay on nothing and was not moved is as it was; one that is new here may have lain on something else.
+    if (prev && !lay.some(Boolean) && restingAs(prev) === restingAs(prop)) continue;
+    const now = topsOf({ props, shapes: after.shapes }, s.tops);
+    const said = new Set<string>();
+    const keys = prop.keys.map((k, i) => {
+      const under = prev && prev.keys.length === prop.keys.length ? lay[i] : undefined;
+      const from = under && was.get(under.of);
+      const to = under && props.find((x) => x.id === under.of);
+      if (!prev || !under || !from || !to || restingAs(from) === restingAs(to)) return k;
+      const by = to.keys[to.keys.length - 1]!.x - from.keys[from.keys.length - 1]!.x;
+      const there = now.filter((t) => t.of === under.of && t.since <= k.atMs);
+      const height = prop.height * (k.scale ?? 1);
+      const spot = lyingOn(there, prev.keys[i]!.x + by, height, drawnWidth(prop, s.tops!.aspect));
+      if (!spot) return k;
+      said.add(`prop ${prop.id} goes with the ${spot.on} it lies on`);
+      return { ...k, x: spot.x, y: spot.y };
+    });
+    let next: StageProp = said.size ? { ...prop, keys } : prop;
+    // Its furniture gone, or itself moved off it: nothing hangs in the air.
+    const scene = { ...after, props: props.map((x, m) => (m === n ? next : x)) };
+    if (propIssues(scene, s).some((i) => i.prop === prop.id && i.kind === 'floats')) {
+      const last = down(prop, next.keys[next.keys.length - 1]!);
+      next = { ...next, keys: [...next.keys.slice(0, -1), last.key] };
+      const lain = lay.find(Boolean)?.label;
+      said.clear();
+      said.add(`prop ${prop.id} rests on ${last.on}${lain ? `: it does not lie on the ${lain} any more` : ''}`);
+    }
+    if (next === prop) continue;
+    props[n] = next;
+    notes.push(...said);
+  }
+  const over = drawnOver(props, s, after.shapes);
+  return over.every((x, n) => x === after.props[n]) ? { params: after, notes: [] } : { params: { ...after, props: over }, notes };
+}
+
+/**
+ * A thing staged on furniture that this place keeps elsewhere goes there with it (KI-983): `staged` as the shot stages
+ * them, `kept` with each thing where it was put in this place before (keepInPlace). A letter new to the kitchen was
+ * left where the table of its shot would have stood. One kept in place itself is where it was.
+ */
+export function keptTogether(staged: RenderStageParams, kept: RenderStageParams, s: SetSurfaces | null, large?: Pick<LargeProps, 'sprites'>, aspect?: SpriteAspect): RenderStageParams {
+  if (!s?.tops || staged === kept || isInsertCard(kept)) return kept;
+  const settled = settleProps(staged, s, false, large, aspect).params;
+  const tops = topsOf(settled, s.tops);
+  const last = (p: RenderStageParams, id: string) => p.props.find((x) => x.id === id)?.keys.at(-1);
+  // How far the place moved a thing, or the furniture it lies on.
+  const shift = (id: string): number => {
+    const own = (last(kept, id)?.x ?? 0) - (last(staged, id)?.x ?? 0);
+    const prop = settled.props.find((x) => x.id === id);
+    const under = own || !prop ? undefined : topUnder(prop, prop.keys.at(-1)!, tops);
+    return under ? shift(under.of) : own;
+  };
+  const props = kept.props.map((prop) => {
+    const end = prop.keys.at(-1)!;
+    const by = end.x === last(staged, prop.id)?.x ? shift(prop.id) : 0;
+    // A thing dropped onto it falls where it now stands; one thrown there still leaves the hand it leaves.
+    const along = (k: StageProp['keys'][number]) => (Math.abs(k.x - end.x) < 1e-6 ? { ...k, x: round3(k.x + by) } : k);
+    return by ? { ...prop, keys: prop.keys.map(along) } : prop;
+  });
+  return { ...kept, props };
+}
+
+/**
+ * What a shot stages on furniture that it does not stage itself, but that the shot before left standing here
+ * (`carried`: the ids of what the place carried on, KI-983): on the floor until now, it is put on it. `staged`: the
+ * shot's own staging, which says how high it put the thing.
+ */
+export function ontoCarried(p: RenderStageParams, staged: RenderStageParams, carried: ReadonlySet<string>, s: SetSurfaces | null, large?: Pick<LargeProps, 'sprites'>): { params: RenderStageParams; notes: string[] } {
+  if (!s?.tops || !carried.size || isInsertCard(p)) return { params: p, notes: [] };
+  const stood = { props: p.props.filter((x) => carried.has(x.id)), shapes: p.shapes };
+  const notes: string[] = [];
+  const props = p.props.map((prop) => {
+    const last = prop.keys.at(-1)!;
+    const was = staged.props.find((x) => x.id === prop.id)?.keys.at(-1);
+    if (!was || carried.has(prop.id) || large?.sprites.has(prop.sprite) || standsFrom(p, prop) === null) return prop;
+    if (Math.abs(last.y + prop.height / 2 - s.floorY) > REST_TOLERANCE) return prop;
+    const spot = onAProp(prop, { atMs: last.atMs, x: last.x, y: was.y }, s, stood);
+    if (!spot) return prop;
+    notes.push(`prop ${prop.id} rests on the ${spot.on} the last shot left here`);
+    return { ...prop, keys: [...prop.keys.slice(0, -1), { ...last, x: spot.x, y: spot.y }] };
+  });
+  if (!notes.length) return { params: p, notes };
+  // What lay on one of them goes up with it.
+  const up = restacked(p, { ...p, props }, s);
+  return { params: { ...up.params, props: drawnOver(up.params.props, s, p.shapes) }, notes: [...notes, ...up.notes] };
 }
 
 /** The set's own light as channel gains for the sprites (absent: a neutral, bright set needs none). */

@@ -2,6 +2,7 @@ import { sayWhatGuide } from '@docengine/channel';
 import {
   ChannelStyleGuideContent,
   NewChannelGuideContent,
+  RenderStageParams,
   historyEconomicsGuide,
   storyIsModern,
   type ShotSpec,
@@ -28,7 +29,8 @@ import {
 } from './direction.ts';
 import { ART_DIRECTION_MAX_TOKENS, ART_DIRECTION_MAX_TOKENS_CAP, ArtDirectionOutput, artDirectionMaxTokens, artDirectionPrompt, artDirectionSystemPrompt, checkCastPlan, contactSheet, derivedCastPlan, leftOutNote, periodOf, reviewTiles, REVIEW_TILES } from './direction.ts';
 import { DEFAULT_LOOK_THRESHOLD, batches, lookImages, sampleTimes, scoreOf } from './look.ts';
-import type { CastIndex, ShotInput, StageWord } from './types.ts';
+import { placesOf, vehiclesThatFit } from './places.ts';
+import { spritePath, type CastIndex, type ShotInput, type StageWord } from './types.ts';
 
 const guide = historyEconomicsGuide('2026-12-01T00:00:00.000Z');
 const sayWhat = ChannelStyleGuideContent.parse(NewChannelGuideContent.parse(sayWhatGuide()));
@@ -111,6 +113,10 @@ describe('the art director', () => {
     expect(back.reduce((s, [a, b]) => s.replace(a, b), told)).toBe(before);
     // A channel with no staging rules is told none of them.
     expect(artDirectionSystemPrompt(guide, anchored, true)).toBe(artDirectionSystemPrompt(guide, anchored));
+    // KI-983: a table is had once, in the place, as a prop or in the drawing of who sits at it.
+    for (const said of ['is laid on top of that one', 'never both', 'in their pose: cast no table for them']) {
+      expect(BIG_THINGS_RULE).toContain(said);
+    }
   });
 
   it("KI-981: a new story's shots say what they must show, and who is one person at two ages", () => {
@@ -1251,6 +1257,47 @@ describe('KI-981: the things and places the shots promise', () => {
   ])('%s, %s: a framed landscape %s', (name, description, framed) => {
     const p = plan([at('SH001', [], [])], [row('art', name, description)]);
     expect(p.props[0]!.description).toBe(framed ? FRAMED_PICTURE : description);
+  });
+
+  it.each([
+    ['Left bank', 'the left bank of the river with stone steps and willow trees', true],
+    ['Canal', 'a canal bank with a stone path at night', true],
+    ['Office', 'an office on the left bank of the river, with a desk by its window', false],
+    ['Bank', 'the front hall of a bank with a long counter', false],
+  ])('KI-981: the boat paid for is on stage and its place asked for wide: %s, %s: %s', (name, description, there) => {
+    const shots = [
+      at('SH001', ['Rowing boat'], ['The rowing boat on the water'], {
+        description: 'He rows a small boat away from the shore.',
+      }),
+    ];
+    const p = plan(shots, [], {}, [{ key: 'bank', name, description, reuse: false, shots: ['SH001'] }]);
+    expect(p.props.map((x) => x.name)).toEqual(['Rowing boat']);
+    expect(p.sets[0]!.view === 'WIDE').toBe(there);
+    const places = placesOf(p);
+    const sprite = spritePath.prop(p.props[0]!.key);
+    const boat = {
+      id: 'p1',
+      sprite,
+      height: 0.3,
+      keys: [{ atMs: 0, x: 0.5, y: 0.8, rotation: 0 }],
+      arc: 0,
+      zIndex: 5,
+      placement: 'rests' as const,
+    };
+    const set = { background: spritePath.set(p.sets[0]!.key), colour: '#ffffff' };
+    const staged = RenderStageParams.parse({
+      set,
+      actors: [],
+      props: [boat],
+      pops: [],
+      shapes: [],
+      camera: { keys: [{ atMs: 0, zoom: 1, x: 0, y: 0, ease: 'smooth' }] },
+      effects: [],
+    });
+    const room = places.rooms.get(set.background);
+    const fit = vehiclesThatFit(staged, { room, painted: [], vehicles: places.vehicles });
+    expect(fit.params.props).toHaveLength(there ? 1 : 0);
+    expect(fit.notes.join()).toBe(there ? '' : 'prop p1 left out: a boat cannot be inside a room');
   });
 
   it('a place is asked for wide where a vehicle stands or flies, and where it is a map; an office is not', () => {

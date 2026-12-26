@@ -25,6 +25,7 @@ import { EDGE as STAND_EDGE, solidsAtFeet, spaceActors, spacingFaults, turnsKept
 import { HEAD_LINES, headsClear, keptForHeads, movesKept, personContact } from './heads.ts';
 import type { EdgeField } from './tangents.ts';
 import type { SpecScene } from './spec.ts';
+import { topsOf } from './prop-tops.ts';
 import { largeApart, largeClear, type LargeProps } from './scale.ts';
 import { copiesApart } from './copies.ts';
 import { seatedThrough, withSeats } from './seated.ts';
@@ -36,7 +37,7 @@ import { thinkersOf, thoughtsFollow } from './thoughts.ts';
 import { GLIDE_NOTE, posesDrawn, standingPose, stillWhenStanding, walkFor, walksAcross, walksInStride, walksOnAndOff, whoOf } from './walking.ts';
 import { leftOutOfReach, walksToTake } from './reach.ts';
 import { needOfPath } from './types.ts';
-import { facedAfter, groundProps, keepInPlace, placedAfter, propIssues, settleProps, type Ambient, type Faced, type Placed, type SetSurfaces, type Solid, type Stand } from './surfaces.ts';
+import { facedAfter, groundProps, keepInPlace, keptTogether, ontoCarried, placedAfter, propIssues, restacked, settleProps, tablesOnce, withTops, type Ambient, type Faced, type Placed, type SetSurfaces, type Solid, type Stand } from './surfaces.ts';
 
 /**
  * The planned scenes as they are rendered, once the cast is known: the one
@@ -871,10 +872,15 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots, facesOff:
     // sets off from there (grounded).
     const isLarge = a.large ? (sprite: string) => a.large!.sprites.has(sprite) : undefined;
     const putIn = placeOfSet(graded.params.set) ?? '';
-    const kept = a.grounded
+    const inPlace = a.grounded
       ? guarded(graded.params, 'keeping the props in place', keepInPlace(graded.params, placed.get(putIn), { ...(propsFaced.get(putIn) ? { faced: propsFaced.get(putIn)! } : {}), ...(isLarge ? { large: isLarge } : {}) }))
       : { params: graded.params, notes: [] };
-    if (kept.notes.length && kept.params !== graded.params) f.notes.push(...kept.notes);
+    if (inPlace.notes.length && inPlace.params !== graded.params) f.notes.push(...inPlace.notes);
+    // A thing staged on a table the place keeps elsewhere goes there with it (KI-983).
+    const putAt = surfacesAt(a.surfaces, inPlace.params.set);
+    const kept = putAt?.tops
+      ? guarded(inPlace.params, 'keeping things on the furniture kept in place', { params: keptTogether(graded.params, inPlace.params, putAt, a.large, a.spriteAspect) })
+      : { params: inPlace.params };
     // A vehicle only where one can be: never in a room, never a second of a kind the set has painted in (CUT-2).
     const bg = kept.params.set.background ?? '';
     // The place: the set's picture, and its floor where the picture has several (KI-781): who stood where, the objects
@@ -957,8 +963,17 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots, facesOff:
     // Large objects side by side, never one standing in another (SYS-1): two copies of the one helicopter drawn as one.
     // Right of the narrator's corner (or the room for his presenter beat), which would otherwise push them together.
     const apart = a.large && a.spriteAspect ? largeApart(grounded.params, a.spriteAspect, a.large, box?.x1 ?? 0) : null;
-    const sideBySide = apart ? guarded(grounded.params, 'standing the large objects side by side', apart) : { params: grounded.params, notes: [] };
-    if (apart && sideBySide.params === apart.params) f.notes.push(...apart.notes);
+    const spread = apart ? guarded(grounded.params, 'standing the large objects side by side', apart) : { params: grounded.params, notes: [] };
+    if (apart && spread.params === apart.params) f.notes.push(...apart.notes);
+    // What lies on a prop goes with it (KI-983), here and after each later step that moves one.
+    const lyingOn = (from: RenderStageParams, to: RenderStageParams): RenderStageParams => {
+      if (!where?.tops) return to;
+      const lying = restacked(from, to, where);
+      const lies = guarded(to, 'keeping things on the furniture they lie on', lying);
+      if (lies.params === lying.params) f.notes.push(...lying.notes);
+      return lies.params;
+    };
+    const sideBySide = { params: lyingOn(grounded.params, spread.params) };
     // Someone still standing here when the story last left this place is already here at the cut, not popping up
     // again (CUT-3), after a cutaway as well (CUT-4), and faces the way they faced (KI-740).
     // A copy of a person this shot draws more often than the place remembers them is new to it (KI-767).
@@ -988,7 +1003,12 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots, facesOff:
     // spaced beside it. After a short cutaway too, where nothing says it went (KI-797): the story did not show it
     // elsewhere meanwhile, and no one who stood by it has gone (or no one did, or it is too large to walk off with).
     const lastShot = a.places && place ? lastShots.get(place) : undefined;
-    const rests = a.grounded ? (prop: StageProp) => !propIssues({ ...posed.params, props: [prop] }, where, a.maxPropHeight, true, a.large).length : undefined;
+    // One left lying on a prop of that shot rests on it here too (KI-983): both are carried on, or this shot has it.
+    const lastLeft = where?.tops && lastShot ? objectsLeft(lastShot.params, lastShot.sceneMs) : [];
+    const leftTops = topsOf({ props: lastLeft.map(standingLeft), shapes: [] }, where?.tops);
+    const tops = withTops(where, posed.params);
+    const lain = tops && leftTops.length ? { ...tops, surfaces: [...tops.surfaces, ...leftTops] } : tops;
+    const rests = a.grounded ? (prop: StageProp) => !propIssues({ ...posed.params, props: [prop] }, lain, a.maxPropHeight, true, a.large).length : undefined;
     const gone = lastShot ? i - lastShot.index - 1 : 0;
     const away: Away | undefined =
       lastShot && gone > 0 && gone <= MAX_CUTAWAYS
@@ -1036,6 +1056,18 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots, facesOff:
     const unstacked = unstacking ? guarded(owned.params, 'standing the large objects clear of what was carried on', unstacking) : { params: owned.params, notes: [] };
     if (unstacking && unstacked.params === unstacking.params) f.notes.push(...unstacking.notes);
     owned = { params: unstacked.params };
+    if (where?.tops) {
+      // What lies on a prop the place moved or left out goes with it, and what this shot stages over a table the last
+      // shot left standing here lies on that table (KI-983).
+      const ids = new Set([...carriedOn].map((y) => y.id));
+      const onLeft = ontoCarried(lyingOn(posed.params, owned.params), lit.params, ids, where, a.large);
+      const put = guarded(owned.params, 'putting things on what was left here', onLeft);
+      if (put.params === onLeft.params) f.notes.push(...onLeft.notes);
+      owned = { params: put.params };
+      carriedOn.clear();
+      for (const y of owned.params.props) if (ids.has(y.id)) carriedOn.add(y);
+    }
+    const restsNow = where?.tops && a.grounded ? (prop: StageProp) => !propIssues({ ...owned.params, props: [prop] }, withTops(where, owned.params), a.maxPropHeight, true, a.large).length : rests;
     // Copies of one drawing side by side, never one over the other (KI-808): the plan's two sacks of cash on one spot
     // were one sack, and the place carried them on so. What the place carried on stays where it was left; a copy set
     // beside the others keeps to the line it rests on, in the camera's picture, where the shot is as good as before in all else.
@@ -1046,7 +1078,7 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots, facesOff:
       fixed: carriedOn,
       fixedWhy: 'the two are where the place left them at the cut',
       sceneMs,
-      ...(rests ? { rests } : {}),
+      ...(restsNow ? { rests: restsNow } : {}),
       avoid: box,
       ok: (before, after) => !!asGood(before, after, sceneMs, 0, sceneMs, { corner: box, band: a.captions ?? null, maxHold, motion, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) }),
     });
@@ -1883,8 +1915,11 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots, facesOff:
   // goes with it, so nothing moves at the cut. A scene it would make invalid is as it was, and says so.
   if (restedFrom.size) {
     const moved = restedWhereBuilt(final.map((x) => (x.template === 'stage' ? (x.params as RenderStageParams) : null)), restedFrom);
-    for (const [k, m] of moved) {
+    for (const [k, at] of moved) {
       const x = final[k]!;
+      // What lies on it goes with it, and where this shot has nothing for it to lie on it is on the floor (KI-983).
+      const lying = restacked(x.params as RenderStageParams, at.params, surfacesAt(a.surfaces, at.params.set));
+      const m = { params: lying.params, notes: [...at.notes, ...lying.notes] };
       const ok = RenderStageParams.safeParse(m.params);
       const report = reports.find((r) => r.id === x.id);
       if (!ok.success || stageIssues(ok.data, x.endMs - x.startMs).length) {
@@ -1944,6 +1979,17 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots, facesOff:
       const c = corners?.get(x.id);
       if (c) corners!.set(x.id, { ...c, params });
     }
+  }
+  // A table drawn with who uses it stands there once (KI-983). After what is new at a cut has come on (above): the
+  // table back in the next shot of the place, where nobody sits at one, was there all along.
+  for (const [i, x] of final.entries()) {
+    if (x.template !== 'stage') continue;
+    const once = tablesOnce(x.params as RenderStageParams, surfacesAt(a.surfaces, (x.params as RenderStageParams).set));
+    if (!once.notes.length) continue;
+    final[i] = { ...x, params: once.params };
+    reports.find((r) => r.id === x.id)?.notes.push(...once.notes);
+    const c = corners?.get(x.id);
+    if (c) corners!.set(x.id, { ...c, params: once.params });
   }
   // A close-up of a small thing a shot names (CLOSE-1, KI-846), once every camera is final and everything has come on:
   // a ring round it, a line and a circle showing it large, clear of everyone, the narrator's corner and the captions,
@@ -2592,6 +2638,13 @@ export function visitBoxes(ids: readonly string[], places: readonly (string | nu
   });
   return out;
 }
+
+/** An object as the last shot left it, standing there from the first frame. */
+const standingLeft = (l: LeftObject): StageProp => {
+  const { turns: _turns, flip: _flip, ...prop } = l.prop;
+  const key = { atMs: 0, x: l.x, y: l.y, rotation: l.rotation, scale: l.scale };
+  return { ...prop, keys: [key], placement: l.prop.placement === 'flies' ? 'flies' : 'rests', ...(l.flip ? { flip: true } : {}) };
+};
 
 /**
  * A built stage scene with the narrator's corner clear. Clearing can ease a camera punch-in away; when that leaves the

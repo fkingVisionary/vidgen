@@ -42,6 +42,7 @@ import {
   propPrompt,
   seenFromWithin,
   setPrompt,
+  tableDrawnWith,
   withoutLightPhrases,
   withoutLighting,
   type CastPrompt,
@@ -2270,8 +2271,11 @@ export function poseBrief(
   const own = briefWords(styleOnly, o);
   const costume = own(character.costume);
   const pose = o.newStory ? poseWords(description) : personOnly(description) || 'a new pose of the same person';
+  // The check fails a picture for anything beside the person that the pose does not sit on, lean on or hold (KI-983).
+  const table = o.newStory ? tableDrawnWith(pose) : null;
+  const theirs = table ? ` (the ${table} they use, and what these words put on it, are part of the pose)` : '';
   return styleOnly
-    ? `${own(character.genericFigure ?? character.description) || 'one person'}${costume ? `; costume: ${costume}` : ''}; pose: ${pose}`
+    ? `${own(character.genericFigure ?? character.description) || 'one person'}${costume ? `; costume: ${costume}` : ''}; pose: ${pose}${theirs}`
     : `${character.genericFigure ?? character.description}${character.costume ? `; costume: ${character.costume}` : ''}; pose: ${description}`;
 }
 

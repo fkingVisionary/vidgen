@@ -3,7 +3,7 @@ import { inView } from './arrivals.ts';
 import type { SpriteAspect } from './motion.ts';
 import { inSet, thingItself } from './prop-cuts.ts';
 import { FLOOR_Y, FRAME_ASPECT, flies, isInsertCard } from './rules.ts';
-import { REST_TOLERANCE, type SetSurfaces } from './surfaces.ts';
+import { REST_TOLERANCE, restacked, withTops, type SetSurfaces } from './surfaces.ts';
 
 /**
  * Copies of one drawing side by side (KI-808). The plan can stage two copies of one object on one spot: render 4's
@@ -160,7 +160,8 @@ export function copiesApart(p: RenderStageParams, o: CopiesOptions = {}): { para
         .slice(k + 1)
         .map((m) => restSpot(params.props[m]!, o.aspect)!)
         .filter((b) => !placed.some((q) => hiddenShare(b, q) > COPIES_HIDDEN));
-      const line = lineOf(at, o.surfaces);
+      // On the tops of the props standing there too (KI-983): two letters on a table lie side by side on it.
+      const line = lineOf(at, withTops(o.surfaces ?? null, params));
       const gap = COPIES_GAP * at.w;
       // How long it is seen whole where it was staged, from when it comes to rest there to the shot's end.
       const from = prop.keys[restingFrom(prop)]!.atMs;
@@ -208,5 +209,7 @@ export function copiesApart(p: RenderStageParams, o: CopiesOptions = {}): { para
       }
     }
   }
-  return { params, notes };
+  // What lies on a copy set aside goes with it.
+  const together = restacked(p, params, o.surfaces ?? null);
+  return { params: together.params, notes: [...notes, ...together.notes] };
 }

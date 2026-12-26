@@ -55,6 +55,35 @@ describe('a room by its name: the first place word decides', () => {
   it('says nothing of a place it cannot read', () => {
     expect(isRoom('A plain blue backdrop')).toBeNull();
   });
+
+  it('the bank of a river or a canal is no bank with a counter, wherever its words put it', () => {
+    // Out in the open, by the river it names.
+    for (const words of [
+      'Left bank. The left bank of the river with stone steps and willow trees',
+      'The banks of the lake. Reeds and a wooden jetty',
+      'The river. The bank of a wide river',
+      'Far bank. Trees on the far bank, the lake in front of it',
+      'A grassy river bank',
+    ])
+      expect([words, isRoom(words)]).toEqual([words, false]);
+    // No word of a place a vehicle stands in ("canal" is none): nothing is said of it, so nothing is left out of it.
+    for (const words of ['Canal. A canal bank with a stone path at night', 'A muddy bank. Mud and reeds', 'The right bank']) {
+      expect([words, isRoom(words)]).toEqual([words, null]);
+    }
+    // The bank with money in it is a room as it was, beside a river too, and what else is named still counts.
+    for (const words of [
+      "The bank's front hall. Marble pillars and a long counter",
+      'Bank. The bank by the river, its front hall',
+      'A savings bank. Tellers behind glass',
+      'Bank of the North. Oak panels',
+      'Savings bank. The bank of a small town by the river',
+      'The old bar. A bar on the left bank of the river',
+      'Two banks. Their vaults',
+    ])
+      expect([words, isRoom(words)]).toEqual([words, true]);
+    expect(isRoom('A street outside a bank. Parked cars')).toBe(false);
+    expect(isRoom('The street. The bank across the road')).toBe(false);
+  });
 });
 
 describe('a vehicle only where one can be', () => {

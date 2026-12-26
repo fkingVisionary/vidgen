@@ -101,7 +101,7 @@ import { FRAME_ASPECT, FLOOR_Y, flies, halfWidth, MAX_OVERLAP } from './rules.ts
 import { movedInFront, movedIntoSolids, solidsAtFeet, solidsStoodIn, spaceActors } from './spacing.ts';
 import { sentencesOf, timelineCaptionWords, type AssembledSpec, type SpecScene, type SpecSentence } from './spec.ts';
 import { LARGE_GAP } from './scale.ts';
-import { restingPlace, type SetSurfaces } from './surfaces.ts';
+import { restacked, restingPlace, type SetSurfaces } from './surfaces.ts';
 import type { ShotInput, StageWord } from './types.ts';
 
 /**
@@ -638,6 +638,9 @@ export function clearNarratorZone(input: RenderStageParams, sceneMs: number, cor
       })
     : null;
   if (apart?.notes.length) params = { ...params, props: apart.params.props };
+  // What lies on furniture moved right of him goes with it (KI-983).
+  const together = restacked(input, params, opts.surfaces ?? null);
+  params = together.params;
   // Every box that may be on screen during the scene, and how far right the frame must reach to hold the actors and
   // the large things the shot is about (FRAME-1, KI-837: keys eased off the corner cut off the helicopter it names).
   const boxes: Box[] = [...params.actors.map((a) => actorBox(a, aspect)), ...params.pops.map(popBox), ...params.props.filter((p) => p.attachTo === undefined).flatMap((p) => p.keys.filter((k, i) => !propMoving(p, k.atMs) || i === p.keys.length - 1).map((k) => propBox(p, k, aspect)))];
@@ -669,6 +672,7 @@ export function clearNarratorZone(input: RenderStageParams, sceneMs: number, cor
   if (cast.moved) notes.push(`${cast.moved} actor(s) moved right of the narrator's corner`);
   if (props.moved) notes.push(`${props.moved} prop(s) moved right of the narrator's corner`);
   if (apart?.notes.length) notes.push(...apart.notes);
+  notes.push(...together.notes);
   if (pops.moved) notes.push(`${pops.moved} pop(s) moved right of the narrator's corner`);
   if (eased) notes.push(`${eased} camera key(s) eased so nothing comes back into the narrator's corner`);
   if (band && params === banded?.data) notes.push(...band.notes);

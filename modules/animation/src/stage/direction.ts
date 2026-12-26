@@ -76,13 +76,15 @@ export const FLIGHT_OBJECTS_RULE =
  * among the things that are never drawn, and stories 2 to 4 are thefts of things; a prop was said to be something a
  * character can hold, so a horse, a statue or a safe was left to the set or drawn knee-high (SURFACE-3, SURFACE-5); a
  * place was described as a whole, and its people then stood small in one corner of it (RHYTHM-1); and one person at two
- * ages was drawn as two strangers (COSTUME-5). The people in the rule for places are told to this text model only: a
+ * ages was drawn as two strangers (COSTUME-5). What is said of a table is the same for all who are told of it (KI-983):
+ * TABLES_RULE of the choreographer, ON_THEIR_TABLE of the painter of poses, and the builder, which lays a small thing
+ * on the top of a prop as on a painted table. The people in the rule for places are told to this text model only: a
  * description that named them would paint them into the empty place.
  */
 export const PAINTING_RULE =
   'A painting the story steals or handles is a prop: a framed picture, never a portrait with a face.';
 export const BIG_THINGS_RULE =
-  '- OTHER BIG THINGS TOO: an animal, a statue, a display case, a safe, a bed or a tree the story does something with is a prop on the floor behind the people as well, named plainly for what it is, with its real sizeVsPerson (a safe 0.5, a horse 1, a statue 1.1).';
+  '- OTHER BIG THINGS TOO: an animal, a statue, a display case, a safe, a bed or a tree the story does something with is a prop on the floor behind the people as well, named plainly for what it is, with its real sizeVsPerson (a safe 0.5, a horse 1, a statue 1.1). A small thing that lies on a table, a desk, a counter, a safe, a bed or in a display case is a prop of its own, and is laid on top of that one. Have each such piece of furniture once: in the description of the PLACE where it belongs to the room, or as a prop where the story does something with it or the room has none, never both. Whoever sits or works at a table is drawn together with it in their pose: cast no table for them.';
 export const PLACE_PART_RULE =
   'Describe the part of the place where the action happens, as seen from where its people stand. The description itself names the place and its things only, never those people: it is painted empty.';
 export const SAME_PERSON_RULE =

@@ -12,6 +12,7 @@ import {
   POSE_REQUEST_RULE,
   RESTAGED_CHARS_PER_SHOT,
   STRESS_RULE,
+  TABLES_RULE,
   askedLine,
   choreographyPrompt,
   choreographySystemPrompt,
@@ -137,14 +138,19 @@ describe('KI-982: a new story', () => {
   const system = choreographySystemPrompt(GUIDE, true);
 
   it('each new rule is said once, and nothing else of the system prompt changed', () => {
-    for (const rule of [STRESS_RULE, CARRY_ON_RULE, POSE_REQUEST_RULE]) expect(times(system, rule)).toBe(1);
-    const without = [STRESS_RULE, CARRY_ON_RULE, POSE_REQUEST_RULE].reduce(
+    const rules = [STRESS_RULE, CARRY_ON_RULE, TABLES_RULE, POSE_REQUEST_RULE];
+    for (const rule of rules) expect(times(system, rule)).toBe(1);
+    const without = rules.reduce(
       (s, rule) => s.replace(`${rule}\n`, ''),
       system,
     );
     expect(without).toBe(choreographySystemPrompt(GUIDE));
     // A reveal is never a reason for a new, paid drawing.
     expect(STRESS_RULE).toContain('reacts with a pose they already have');
+    // KI-983: the choreographer is told of a table what the art director, the painter and the builder have.
+    expect(TABLES_RULE).toContain('code lays it on top');
+    expect(TABLES_RULE).toContain('is drawn together with that table: say in their pose what lies on it');
+    expect(TABLES_RULE).toContain('neither a table prop beside them nor a second copy');
   });
 
   it("what is stressed is the script's own words, where they are heard over the shot", () => {

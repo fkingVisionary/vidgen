@@ -66,13 +66,24 @@ const ROOM =
 const VEHICLE_PLACE =
   /\b(?:hangars?|garages?|workshops?|yards?|streets?|roads?|roofs?|rooftops?|car ?parks?|parking|airfields?|airports?|airstrips?|runways?|helipads?|heliports?|harbou?rs?|ports?|quays?|marinas?|forests?|woods?|fields?|countryside|maps?|sk(?:y|ies)|beach(?:es)?|motorways?|highways?|bridges?|outside|outdoors|exteriors?|aprons?|petrol stations?|gas stations?|driveways?|lanes?|squares?|car ?washes?|sea|lakes?|rivers?|coasts?)\b/i;
 
+/** The word "bank" where it is the ground beside water: "the left bank of the river", "a canal bank". */
+const WATER_BANK = new RegExp(
+  '\\bbanks? of (?:(?:the|an?|this|that|its|their) )?' +
+    // "The bank of a town by the river" is one with a counter.
+    "(?:(?!(?:on|by|near|in|at|beside|along|over|and|with|next)\\b)[\\w'\u2019-]+ ){0,3}?(?:rivers?|canals?|lakes?|streams?)\\b" +
+    '|\\b(?:rivers?|canals?|lakes?|streams?|left|right|far|grassy|muddy|sandy|reedy|steep)[ -]banks?\\b',
+  'gi',
+);
+
 /**
  * Whether a place is a room, by the first word of either kind in its name and description: "a plain meeting room with an
  * open door to the yard" is a room, "a flat yard behind the depot" and "the depot roof with a glass pyramid" are not.
- * Null when neither kind is named (no rule applies).
+ * Null when neither kind is named (no rule applies). The bank of a river is no room (KI-981): read as the place with
+ * the counter, it had the boat of a shot on "the left bank of the river" drawn, paid for and left out of the shot.
  */
 export function isRoom(text: string): boolean | null {
-  const r = ROOM.exec(text);
+  // Only the word goes: the river it names still says that the place is out in the open.
+  const r = ROOM.exec(text.replace(WATER_BANK, (said) => said.replace(/banks?/i, (bank) => ' '.repeat(bank.length))));
   const v = VEHICLE_PLACE.exec(text);
   if (!r && !v) return null;
   if (r && v) return r.index < v.index;
