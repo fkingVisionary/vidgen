@@ -11,7 +11,7 @@ import { VEHICLE_KINDS, isRoom, vehicleKindOf } from './places.ts';
 import { plainWords } from './plain-words.ts';
 import { drawnAs, splitGroup } from './rules.ts';
 import { HEAD_END, anyThing, beforeEnd, drawnAsOf, endsIn, inTheHand, largeKindOf, largeThingOf } from './scale.ts';
-import { likelySizeOf, onlyDescribes, realSizeOf, thingHead } from './scale.ts';
+import { CAR_MAKES, SMALL_HEAD, likelySizeOf, onlyDescribes, realSizeOf, thingHead } from './scale.ts';
 import { bareKey, isNewStory, numberedKey, ownKey, ownNeed, ownPerson } from './story-keys.ts';
 import type { CastIndex, CastPlan, CastPlanCharacter, ShotInput, StageWord, SubjectInput, UnseenPerson } from './types.ts';
 
@@ -565,6 +565,8 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
   // A new story's plan (KI-981) is given the things and the wide places its shots promise; story 1's stays as it was.
   const fresh = rules && isNewStory(keys);
   const own = (key: string) => ownKey(keys, key);
+  // The storyboard's own vehicles, each with the word for what it is: a shot may call the bank's car by its make alone.
+  const story = storyOf(ctx.subjects, fresh);
   const mine = (c: CastPlanCharacter) => ownPerson(keys, c);
   // Who the video never shows (KI-728, SW-058): a subject the art director names that is a person who may be real
   // (never fiction, never the presenter, never a group). A character given them anyway is refused, and none is derived
@@ -749,7 +751,7 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
   const sized = (p: CastPlan['props'][number], stated = p.sizeVsPerson): CastPlan['props'][number] => {
     if (!scaled) return p;
     const lib = approvedProp(p);
-    const real = realSizeOf(lib?.name, lib?.description, p.name, p.description);
+    const real = realSizeOf(lib?.name, lib?.description, withSort(p, story).name, p.description);
     if (real) {
       if (Math.abs(real.size - stated) > 1e-9) {
         const is = `prop "${p.key}" is ${withArticle(real.kind)}: ${real.size} of a person's height (not ${stated})`;
@@ -919,7 +921,6 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
   const person = (x: ShotInput['subjects'][number]) =>
     subjects.get(x.subjectKey)?.spec.kind === 'CHARACTER' && !unseenSubject(x.subjectKey);
   const alone = (shot: ShotInput) => shot.spec.uncertaintyDevice === 'ABSENCE' || !shot.subjects.some(person);
-  const things = storyThings(ctx.subjects);
   // A new story's are counted with what its other shots promise, below: here, with no limit, they took its places.
   for (const shot of fresh ? [] : ctx.shots.filter(choreographed).filter(alone)) {
     // "A letter" is a thing to draw like any other where only writing is taken out of the words (KI-978).
@@ -933,7 +934,7 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
     if (!rules && FIXTURE.test(name)) continue;
     // One of the story's helicopters under another of its names is not drawn twice, as two that look different.
     const x = asThing(name);
-    if (rules && x.kind && props.some((p) => drawnBy(x, p, things))) continue;
+    if (rules && x.kind && props.some((p) => drawnBy(x, p, story))) continue;
     const single = `a single ${name.slice(0, 200)}${v.periodCostume ? ', a period object' : ''}`;
     const description = framed(key, name, single);
     const reuse = ctx.cast.props.some((x) => x.key === key);
@@ -941,22 +942,23 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
   }
   // The story's own things of a kind the plan draws another of, and a staged shot's storyboard names, are drawn too
   // (KIND-1, KI-838): story 1's plan drew the robbers' helicopter only, and its police helicopters were played by it.
-  const story = { shots: ctx.shots.filter(choreographed), subjects: ctx.subjects, library: ctx.cast.props };
+  const told = { shots: ctx.shots.filter(choreographed), subjects: story.subjects, library: ctx.cast.props };
   const nth = (key: string, n: number) => own(`${bareKey(keys, key)}-${n}`);
-  const kin = (of: CastPlan['props'], told: string[]) =>
-    kindDrawingsFor(of, story, (name) => own(castKeyOf(name)), told, nth);
+  const kin = (of: CastPlan['props'], lines: string[]) =>
+    kindDrawingsFor(of, told, (name) => own(castKeyOf(name)), lines, nth);
   if (fresh) {
     // What the shots show and the plan has no drawing of (KI-981, LOOK-1): the things they promise and the one thing of
     // each shot with nobody in it, in one list, the most used first, while there is room beside the kin above.
     const left: ShownThing[] = [];
     const drawn = [...props, ...kin(props, [])];
-    const { missing, there, refused } = thingsShown({ props: drawn, sets, characters }, ctx, alone, things);
-    for (const x of there) notes.push(`no prop added for "${x.name}" (${x.shots.join(', ')}): ${x.where}`);
+    const { missing, there, refused, unread } = thingsShown({ props: drawn, sets, characters }, ctx, alone, story);
+    for (const x of there) notes.push(`no prop added for "${x.names[0]}" (${x.shots.join(', ')}): ${x.where}`);
     if (refused.length) notes.push(`${NOT_BY_CODE}${namedWithShots(refused)}`);
+    if (unread.length) notes.push(`${UNREAD_VEHICLE}${namedWithShots(unread)}`);
     for (const x of missing) {
       // The story's other helicopter comes with the first one (KIND-1), in its own colours.
-      if (kin(props, []).some((p) => drawnBy(x, p, things) === 'YES')) continue;
-      const { name, description: words } = asDrawn(x, things);
+      if (kin(props, []).some((p) => drawnBy(x, p, story) === 'YES')) continue;
+      const { name, description: words } = asDrawn(x, story);
       const first = own(castKeyOf(name));
       const like = { name, description: words, reuse: false, sizeVsPerson: DEFAULT_PROP_SIZE };
       const asIf = [...props, { key: first, ...like }];
@@ -976,7 +978,7 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
       props.push(made);
     }
     // Two notes: a short one for whoever watches the render, and all of them with their shots for its report.
-    const names = left.slice(0, 8).map((x) => x.name).join(', ');
+    const names = left.slice(0, 8).map((x) => x.names[0]).join(', ');
     if (left.length) notes.push(`${LEFT_THINGS}${names}${left.length > 8 ? ` and ${left.length - 8} more` : ''}`);
     if (left.length) notes.push(`${ALL_LEFT}${namedWithShots(left)}`);
   }
@@ -984,7 +986,7 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
     const { large: _large, ...plain } = p;
     props.push(scaled ? p : { ...plain, sizeVsPerson: propSize(p.sizeVsPerson) });
   }
-  if (fresh) for (const x of sets) if (seenWide(x, ctx)) x.view = 'WIDE';
+  if (fresh) for (const x of sets) if (seenWide(x, { ...ctx, story })) x.view = 'WIDE';
   // The cast's cap (KI-793): story 1's fourth render lost the eleven people code derived for its unplayed subjects (the
   // robbers, the couriers, the appeal judges) without a word, and its choreographer stood others in for them.
   // With staging rules (KI-978) the groups' third and second members go first, never a story's own person before them.
@@ -1001,6 +1003,10 @@ interface NamedThing {
   /** Its noun, as compared (singular), and the large kind it is, where it is one. */
   noun: string;
   kind: string | null;
+  /** A vehicle, and no word of the shot or of the storyboard says which kind: it has no size (KI-981). */
+  unread: boolean;
+  /** A vehicle by its make and model alone ("Nissan Cedric"): whose it is, or how it looks, nothing says. */
+  model: boolean;
 }
 /** A thing the storyboard says a shot shows, which the plan has no drawing of (KI-981). */
 interface ShownThing extends NamedThing {
@@ -1017,8 +1023,10 @@ const LEFT_THINGS = `the shots name more things than a plan's ${CAST_PLAN_LIMITS
 const ALL_LEFT = 'every thing left out for want of room, with its shots: ';
 /** Opens the note of what a shot must show and code makes no drawing of by itself (mayBeAdded). */
 const NOT_BY_CODE = 'not drawn by code (writing, a graphic, a person, furniture or a part of its place): ';
-const namedWithShots = (things: readonly { name: string; shots: readonly string[] }[]): string =>
-  things.map((x) => `"${x.name}" (${x.shots.join(', ')})`).join(', ');
+/** Opens the note of the vehicles code leaves out, for no word says how large they are: whoever watches is told it. */
+const UNREAD_VEHICLE = 'not drawn, for no word says what kind of vehicle it is: ';
+const namedWithShots = (things: readonly Pick<ShownThing, 'names' | 'shots'>[]): string =>
+  things.map((x) => `"${x.names[0]}" (${x.shots.join(', ')})`).join(', ');
 
 /** Where or how: what follows a word that says how a thing is left. */
 const LEFT_HOW =
@@ -1111,6 +1119,8 @@ function mayBeAdded(name: string, alone = false): boolean {
   const noun = words.at(-1) ?? '';
   const head = words.join(' ');
   if (noun.length < 3 && noun !== 'tv') return false;
+  // A bar, where nothing says that it is a car.
+  if (/^saloons?$/.test(noun) && !largeKindOf(name)) return false;
   if (!A_THING.test(head)) {
     if (NOT_ADDED.test(head) || WORD_CARD.test(head) || groupWords(noun).length) return false;
     if (OR_A_GRAPHIC.test(head) && (!alone || A_GRAPHIC.test(head))) return false;
@@ -1147,13 +1157,22 @@ const nounOf = (text: string): string => {
   const words = wordsIn(thingHead(text).join(' '));
   return words.findLast((w) => !NO_NOUN.test(w)) ?? words.at(-1) ?? '';
 };
-/** A thing by its name, as code adds it. */
-const asThing = (name: string, period = ''): NamedThing => ({
-  name,
-  description: `${isOne(name) ? 'a single ' : ''}${name}${period}`,
-  noun: nounOf(name),
-  kind: largeKindOf(name)?.kind ?? null,
-});
+/**
+ * A thing by its name, as code adds it. A vehicle the name gives by its make, its model or its own name alone is called
+ * by its plain word as well ("Nissan Cedric car"): that is what it is sized, painted and staged by.
+ */
+function asThing(object: string, period = '', story: StoryOwn = NO_STORY): NamedThing {
+  const model = drawnAsOf(object);
+  const name = model ? calledA(object, model) : withSort({ name: object, description: '' }, story).name;
+  return {
+    name,
+    description: `${isOne(object) ? 'a single ' : ''}${name}${period}`,
+    noun: nounOf(object),
+    kind: largeKindOf(name)?.kind ?? null,
+    unread: !largeKindOf(name) && sortNamed(name, story) === null,
+    model: !!model,
+  };
+}
 
 /** Whether some words name a thing: by its noun, or its large kind. */
 function namesThing(x: Pick<NamedThing, 'noun' | 'kind'>, text: string): boolean {
@@ -1177,6 +1196,7 @@ const isVehicle = (kind: string | null | undefined): boolean => !!kind && VEHICL
 const ANY_VEHICLE = new Set(
   [
     'vehicle car automobile van truck lorry bus train plane aeroplane airplane aircraft helicopter boat ship',
+    'steamer steamship',
     'motorbike motorcycle parked waiting standing idling landed hovering flying moving moored',
   ].flatMap((w) => w.split(' ')),
 );
@@ -1193,57 +1213,275 @@ const LIVERIES = [
   'prison',
   'press',
 ].map((w) => w.split(' '));
+/** One owner by many words: the "getaway car" is the robber's, where the story has one car of a robber's. */
+const THIEVES = /^(?:getaway|escape|robber|thief|thieves?|raider|burglar|bandit|gang)$/;
 const COLOUR =
   /^(?:black|white|gr[ae]y|silver|red|green|blue|yellow|orange|brown|pink|purple|cream|beige|navy|gold|golden)$/;
 /** How a vehicle looks, or what became of it: a body, a make. Whose it is, such a word does not say. */
-const VEHICLE_LOOK = new RegExp(
-  '^(?:estate|saloon|hatchback|coupe|suv|jeep|limousine|transit|panel|sport|family|burnt|burning|smoking|speeding' +
-    '|volvo|saab|bmw|audi|ford|mercedes?|volkswagen|toyota|renault|peugeot|citroen|fiat|skoda|opel|vauxhall|nissan' +
-    '|honda|mazda|jaguar|porsche|ferrari|bell|eurocopter|airbus|boeing|cessna)$',
+const BODY = new RegExp(
+  '^(?:estate|saloon|sedan|hatchback|coupe|suv|jeep|limousine|transit|panel|sport|family|burnt|burning|smoking' +
+    '|speeding|door)$',
 );
+const MAKE = new RegExp(
+  `^(?:${CAR_MAKES}|ford|jaguar|bell|eurocopter|airbus|boeing|cessna|yamaha|suzuki|kawasaki|triumph)$`,
+);
+/** A make that is nothing else, by itself: "a shallow ford" is a river's. */
+const ONLY_A_MAKE = new RegExp(`^(?:${CAR_MAKES})$`);
+/** A name up to where it says what is with the thing, on it or in it, as written. */
+const nameProper = (name: string): string => beforeEnd(name.split(/[,;:(]/)[0]!, HEAD_END).trimEnd();
+/** A name with the plain word for the thing in it: "Nissan Cedric car with its doors open". */
+const calledA = (name: string, sort: string): string =>
+  `${nameProper(name)} ${sort}${name.slice(nameProper(name).length)}`;
+/** The words of a vehicle's name that tell it from another: its model, its make, whose it is. */
+const tellingWords = (name: string): string[] =>
+  wordsIn(thingHead(name).join(' ')).filter(
+    (w) =>
+      !ANY_VEHICLE.has(w) && !NOT_THE_THING.has(w) && !COUNTED.test(w) && !onlyDescribes(w) && !COLOUR.test(w) &&
+      !BODY.test(w),
+  );
+/**
+ * Whether a name is a make and its model and nothing after them ("Stolen Toyota Corolla", "Volvo 240"): a vehicle, and
+ * nothing says of what kind. "Toyota key" is a key, and "Bell" with no number a bell or its tower.
+ */
+function isMade(name: string): boolean {
+  const words = nameProper(name).split(/[\s-]+/);
+  const at = words.findIndex((w) => MAKE.test(w.toLowerCase()));
+  const model = words.slice(at + 1);
+  const make = words[at] ?? '';
+  if (!make || (!model.length && make !== 'Ford' && !ONLY_A_MAKE.test(make.toLowerCase()))) return false;
+  if (/^(?:bell|triumph)$/i.test(make) && !/\d/.test(model.join(''))) return false;
+  return model.every((w) => /^[A-Z0-9]/.test(w)) && wordsIn(words.slice(at).join(' ')).includes(nounOf(name));
+}
 
-/** The story's own vehicle some words name (KIND-1); undefined: none of them, or not which. */
-const storysOwn = (d: { name: string; description: string }, things: readonly Particular[]): Particular | undefined => {
+/** The parts of a description that say what a thing is: each clause up to where it says what is with it or near it. */
+const partsOf = (description: string): string[] =>
+  description.split(/[.;:,()]/).map((c) => thingHead(c).join(' ')).filter(Boolean);
+/** Everything a drawing's words call it. */
+const calledIn = (d: Named): string[] => wordsIn([thingHead(d.name).join(' '), ...partsOf(d.description)].join(' '));
+/**
+ * The proper names in some words, as compared: a capital inside a sentence that has other words without one. "A black
+ * Nissan Cedric saloon" names a Nissan and a Cedric; "The Mail Train" writes every word so, and names none.
+ */
+const properIn = (text: string): string[] =>
+  text.split(/[.!?]\s+/).flatMap((sentence) => {
+    const words = (sentence.match(/[\p{L}\d]+(?:['\u2019]s)?/gu) ?? []).slice(1);
+    const plainOnes = words.filter((w) => /^\p{Ll}{3}/u.test(w));
+    return plainOnes.length ? words.filter((w) => /^\p{Lu}/u.test(w)).flatMap(wordsIn) : [];
+  });
+
+/** What stands after the noun of a description's first words: "a wooden brig found adrift" is a brig. */
+const DONE_TO_IT = /(?:ed|ing)$|^(?:found|left|lost|built|seen|adrift|ashore|aground)$/;
+
+/** A thing or a drawing by its words. */
+interface Named {
+  name: string;
+  description: string;
+}
+/** One of the storyboard's own vehicles, or of its other things of a large kind, and the words it is known by. */
+interface OwnThing {
+  key: string;
+  /** The plain word for it ("car", "lorry", "piano"); null: a vehicle, and nothing says of what kind. */
+  sort: string | null;
+  words: ReadonlySet<string>;
+  /** The words that name it by themselves: its name's noun, and its proper names. */
+  names: ReadonlySet<string>;
+}
+/** What the storyboard says of the story's own things, as the shots' things and the plan's drawings are read by. */
+interface StoryOwn {
+  things: readonly Particular[];
+  own: readonly OwnThing[];
+}
+const NO_STORY: StoryOwn = { things: [], own: [] };
+
+/**
+ * A part of a vehicle's description up to the vehicle it names ("wooden sailing ship" of "a wooden sailing ship found
+ * adrift"); empty: it names none. A saloon is a car there, not a bar.
+ */
+function vehicleIn(part: string): string {
+  const words = part.replace(/\bsaloon\b(?! (?:car|bar)\b)/i, 'saloon car').split(' ');
+  if (!kindsIn(words.join(' ')).some(isVehicle)) return '';
+  return words.map((_, i) => words.slice(0, i + 1).join(' ')).findLast((upTo) => largeKindOf(upTo)) ?? '';
+}
+/**
+ * What a subject of the storyboard is, in the plain word, by its name and its description. Of a VEHICLE the whole
+ * description is read ("A dark blue Toyota Corolla, the car he had stolen"), where all that it names is of one kind.
+ */
+function sortSaid({ kind, name, description }: SubjectInput['spec']): string | null {
+  const first = largeThingOf(name, description);
+  if (first || kind !== 'VEHICLE') return first;
+  const named = [name, ...partsOf(description)].map(vehicleIn).filter(Boolean);
+  const sorts = new Set(named.map((part) => largeThingOf(part)));
+  return sorts.size === 1 ? [...sorts][0]! : null;
+}
+
+/**
+ * The storyboard's own things for a plan's reading of its shots (KI-981), and its subjects with each such thing called
+ * by its plain word. A shot's "Nissan Cedric" was read from those two words alone, which say no kind: the plan with a
+ * "black saloon car" was given a second one, a fifth of a person tall. `fresh` false: as the storyboard has them.
+ */
+function storyOf(subjects: readonly SubjectInput[], fresh: boolean): StoryOwn & { subjects: readonly SubjectInput[] } {
+  if (!fresh) return { things: storyThings(subjects), own: [], subjects };
+  const own: OwnThing[] = [];
+  const plain = subjects.map((s) => {
+    const { kind, name, description } = s.spec;
+    if (kind !== 'VEHICLE' && kind !== 'OBJECT') return s;
+    const sort = sortSaid(s.spec);
+    const small = [name, description].some((text) => SMALL_HEAD.test(thingHead(text).join(' ')));
+    if (!sort && (kind !== 'VEHICLE' || small)) return s;
+    // Of its description, what names it, its colours, and the parts that say what it is; not what it does or carries.
+    const parts = partsOf(description);
+    const said = new Set(parts.flatMap(wordsIn));
+    const proper = properIn(`${name}. ${description}`).filter((w) => said.has(w) || wordsIn(name).includes(w));
+    const words = [
+      ...wordsIn(thingHead(name).join(' ')),
+      ...proper,
+      ...[...said].filter((w) => COLOUR.test(w)),
+      ...parts
+        .map((part) => (largeKindOf(part) ? part : vehicleIn(part)))
+        .filter((part) => part && largeKindOf(part)?.kind === largeKindOf(sort)?.kind)
+        .flatMap(wordsIn),
+    ].filter((w) => !NOT_THE_THING.has(w) && !COUNTED.test(w));
+    // One that no word sizes is known by the word it has: "a wooden brig" is not drawn as a toy of a brig either.
+    const itself = sort ? undefined : wordsIn(parts[0] ?? '').findLast((w) => !DONE_TO_IT.test(w));
+    const nouns = [nounOf(name), ...(itself ? [itself] : [])];
+    own.push({ key: s.key, sort, words: new Set([...words, ...nouns]), names: new Set([...nouns, ...proper]) });
+    if (!sort) return s;
+    const called = largeKindOf(name) && !drawnAsOf(name) ? name : calledA(name, sort);
+    const told = largeKindOf(description) ? description : `a ${[...new Set(words)].join(' ')} ${sort}`;
+    return { ...s, spec: { ...s.spec, name: called, description: told } };
+  });
+  return { things: storyThings(plain), own, subjects: plain };
+}
+
+/** The words of a vehicle's name that are said of another one as well, a thief by any of the words for him. */
+const sharedWith = (words: readonly string[], said: readonly string[]): string[] =>
+  words.filter((w) => said.includes(w) || (THIEVES.test(w) && said.some((other) => THIEVES.test(other))));
+
+/**
+ * Whether a vehicle's telling words may be said of one of the story's own: one of them is its own, and more than its
+ * make ("Toyota Crown" is no Toyota Corolla), or all are. Never the police's or a taxi where the story's is none.
+ */
+function mayBeOwn(words: readonly string[], t: OwnThing): boolean {
+  const theirs = words.filter((w) => LIVERIES.some((l) => l.includes(w)));
+  if (theirs.length && !LIVERIES.some((l) => l.some((w) => theirs.includes(w)) && l.some((w) => t.words.has(w)))) {
+    return false;
+  }
+  const hits = sharedWith(words, [...t.words]);
+  return hits.some((w) => !MAKE.test(w)) || hits.length === words.length;
+}
+
+/**
+ * What a name that says no kind is, by the storyboard's own thing of that name: its plain word; null: a vehicle, and no
+ * word says of what kind; undefined: none that is known. Its noun must be the thing's name: "cash" is no cash van.
+ */
+function sortNamed(name: string, { own }: StoryOwn): string | null | undefined {
+  // "Yamaha Guitar" is a guitar: what has a size of its own is no vehicle.
+  if (SMALL_HEAD.test(thingHead(name).join(' ')) || inTheHand(name) || likelySizeOf(name)) return undefined;
+  const [words, noun, made] = [tellingWords(name), nounOf(name), isMade(name)];
+  const sorts = new Set(own.filter((t) => (made || t.names.has(noun)) && mayBeOwn(words, t)).map((t) => t.sort));
+  return sorts.size === 1 ? [...sorts][0]! : made || sorts.size ? null : undefined;
+}
+
+/** A thing called by its plain word as well, where only the storyboard says what it is; else as it is. */
+function withSort<T extends Named>(d: T, story: StoryOwn): T {
+  const sort = largeKindOf(d.name, d.description) ? null : sortNamed(d.name, story);
+  return sort ? { ...d, name: calledA(d.name, sort) } : d;
+}
+
+/**
+ * The story's own vehicle some words name (KIND-1); undefined: none of them, or not which. `sure`: by more than a word
+ * they have in common: a "Toyota Crown police car" is no thief's Toyota Corolla, a "white Cedric" not the bank's black
+ * one.
+ */
+function storysOwn(d: Named, { things, own }: StoryOwn): { t: Particular; sure: boolean } | undefined {
   const is = drawingThing({ key: '', name: d.name, description: d.description }, things)?.key;
-  return things.find((t) => t.key === is);
-};
+  const wordsOf = (t: Particular) => own.find((x) => x.key === t.key);
+  const kind = largeKindOf(d.name, d.description)?.kind;
+  const thiefs = tellingWords(d.name).some((w) => THIEVES.test(w))
+    ? things.filter((t) => t.kind === kind && [...(wordsOf(t)?.words ?? [])].some((w) => THIEVES.test(w)))
+    : [];
+  const t = things.find((x) => x.key === is) ?? (thiefs.length === 1 ? thiefs[0] : undefined);
+  const known = t && wordsOf(t);
+  if (!known) return t && { t, sure: true };
+  const texts = [d.name, ...partsOf(d.description).slice(0, 1)];
+  const apart = paintedApart(texts.flatMap(wordsIn), [...known.words]);
+  return { t, sure: !apart && mayBeOwn([...new Set(texts.flatMap(tellingWords))], known) };
+}
 /**
  * The words a thing is drawn from. A vehicle is drawn once and staged as often as a shot has it: "two police
  * helicopters" were two in one picture. One of the story's own is drawn in its own words and colours, as KIND-1 does.
  */
-function asDrawn(x: NamedThing, things: readonly Particular[]): { name: string; description: string } {
+function asDrawn(x: ShownThing, story: StoryOwn): Named {
   if (!isVehicle(x.kind)) return x;
-  const t = storysOwn(x, things);
+  const own = storysOwn(x, story);
+  const t = own?.sure ? own.t : undefined;
   const name = oneOf(t ?? { name: x.name, several: !isOne(x.name) }).replace(/^the\s+/i, '').slice(0, 120);
-  const colours = (t?.palette ?? []).slice(0, 3).join(' and ');
-  return { name, description: `a single ${name}${colours ? `, ${colours}` : ''}` };
+  const said = [...(story.own.find((o) => o.key === t?.key)?.words ?? [])].filter((w) => COLOUR.test(w));
+  const colours = (t?.palette?.length ? t.palette : said).slice(0, 3).join(' and ');
+  // The make the shot calls it by, where the storyboard's name for it has none ("the getaway car").
+  const alone = x.name !== x.names[0] && !tellingWords(x.name).every((w) => wordsIn(name).includes(w));
+  const made = t && alone ? `, ${x.names[0]}` : '';
+  const description = `a single ${name}${made}${colours ? `, ${colours}` : ''}`;
+  // One known by its own name keeps "the": it says that "Titanic" is a name there, as "Cash" of a cash van is not.
+  return { name: t && !x.model && x.name !== x.names[0] ? `the ${name}` : name, description };
 }
+
+/** Whether a drawing is of a thing: it is, it is taken for it, it may be and is not taken for it, or it is another. */
+type Same = 'YES' | 'MAYBE' | 'DOUBT' | null;
+
+/**
+ * Whether two vehicles are one where a make or a proper name is all that says of one of them that it is a vehicle. YES:
+ * every telling word of the shot's stands in what the plan's is called ("Volvo 240" of "an old beige Volvo 240 car").
+ * MAYBE: some do, or the name is one only by its capital. That the plan has one car and no other says nothing.
+ */
+function sameByName(x: NamedThing, p: Named): Same {
+  const [mine, said] = [tellingWords(x.name), calledIn(p)];
+  const hits = mine.filter((w) => said.includes(w));
+  const all = hits.length === mine.length;
+  if (!isVehicle(x.kind) && !x.unread) {
+    const [first] = partsOf(p.description);
+    // Code's own "a single Cash van" has only the capital its name began with.
+    const told = p.description.replace(`a single ${p.name}`, '');
+    const proper = properIn(`${p.name}. ${told}`).filter((w) => wordsIn(`${p.name} ${first ?? ''}`).includes(w));
+    return all && proper.includes(x.noun) ? 'MAYBE' : null;
+  }
+  if (all) return mine.length && !paintedApart(wordsIn(x.name), said) ? 'YES' : 'MAYBE';
+  return hits.some((w) => !MAKE.test(w)) ? 'MAYBE' : null;
+}
+/** Whether two vehicles have each a colour said, and none in common. */
+const paintedApart = (mine: readonly string[], its: readonly string[]): boolean => {
+  const colours = mine.filter((w) => COLOUR.test(w));
+  return colours.length > 0 && its.some((w) => COLOUR.test(w)) && !colours.some((w) => its.includes(w));
+};
 
 /**
  * Whether a vehicle of the plan is the one a shot names. Two of the story's own are told apart by the story (KIND-1).
  * Else by their words: a police car is no getaway car, an ambulance no van, and a white van no black one. MAYBE: no
  * word says it is another and none that it is the same. An art director told to name a car by its look calls the
  * "getaway car" a "dark blue estate car", and a second one would be another car in every shot of it; so the plan's is
- * taken for it, and a note says so.
+ * taken for it, and a note says so. Never where the shot's is one of several of the story's own and the plan's is said
+ * to be none of them: story 2 has the bank's car and the thief's, and one would play both. DOUBT: the shot's is a make
+ * and a model the storyboard does not know, and the plan's says none. It may be that car or another, so it is neither
+ * drawn a second time nor shown by that one.
  */
-function sameVehicle(
-  x: NamedThing,
-  p: { name: string; description: string },
-  things: readonly Particular[],
-): 'YES' | 'MAYBE' | null {
+function sameVehicle(x: NamedThing, p: Named, story: StoryOwn): Same {
   const kind = largeKindOf(p.name, p.description)?.kind;
-  if (!kind) return null;
+  if (!isVehicle(kind) && sortNamed(p.name, story) !== null) return null;
+  if (!isVehicle(kind) || !isVehicle(x.kind)) return sameByName(x, p);
   const [sort, its] = [largeThingOf(x.name), largeThingOf(p.name, p.description)];
-  const any = [sort, its].some((t) => !!t && anyThing(kind, t));
+  const any = [sort, its].some((t) => !!t && anyThing(kind!, t));
   // "A getaway vehicle" may be a van too; any other is what its own word says.
   if (x.noun !== 'vehicle' && (kind !== x.kind || (sort !== its && !any))) return null;
-  const [subject, drawn] = [storysOwn(x, things), storysOwn(p, things)];
-  if (subject && drawn) return subject === drawn ? 'YES' : null;
+  const [asked, drawn] = [storysOwn(x, story), storysOwn(p, story)];
+  const subject = asked?.sure ? asked.t : undefined;
+  if (subject && drawn?.sure) return subject === drawn.t ? 'YES' : null;
   const head = (text: string) => wordsIn(thingHead(text).join(' '));
   const marks = (name: string) =>
     head(name).filter((w) => !ANY_VEHICLE.has(w) && !NOT_THE_THING.has(w) && !COUNTED.test(w));
   const painted = (words: string[]) => LIVERIES.filter((l) => l.some((w) => words.includes(w)));
-  const said = wordsIn(`${p.name} ${p.description}`);
+  // What the storyboard says of it counts for the plan's own drawing of it: "Black bank car" is the bank's Nissan.
+  const wordsOf = (t?: Particular) => story.own.find((o) => o.key === t?.key)?.words ?? new Set<string>();
+  const said = [...wordsIn(`${p.name} ${p.description}`), ...wordsOf(drawn?.sure ? drawn.t : undefined)];
   const livery = painted(marks(x.name));
   if (livery.length && !painted(said).some((l) => livery.includes(l))) return null;
   // "The van" may be the police's; "the stolen van" is not.
@@ -1252,12 +1490,22 @@ function sameVehicle(
   // What is left to tell them apart: a patrol car is the police car, a Danish police car no Swedish one.
   const left = (name: string) => marks(name).filter((w) => !livery.some((l) => l.includes(w)));
   const [mine, theirs] = [left(x.name), left(p.name)];
-  const shared = mine.some((w) => said.includes(w)) || theirs.some((w) => mine.includes(w));
-  if (!mine.length || !theirs.length || shared) return 'YES';
-  const whose = (d: { name: string; description: string }, words: string[]) =>
-    !drawnAsOf(d.name, d.description) && words.some((w) => !VEHICLE_LOOK.test(w) && !onlyDescribes(w));
-  const coloured = (words: string[]) => words.some((w) => COLOUR.test(w));
-  return (whose(x, mine) && whose(p, theirs)) || (coloured(mine) && coloured(said)) ? null : 'MAYBE';
+  const shared = sharedWith(mine, said);
+  const makes = [mine, said].map((words) => words.filter((w) => MAKE.test(w)));
+  if (makes.every((of) => of.length) && !shared.some((w) => MAKE.test(w))) return null;
+  // Two models of one maker are two cars.
+  const model = tellingWords(x.name).filter((w) => !MAKE.test(w));
+  if (shared.length && shared.every((w) => MAKE.test(w)) && model.length) return null;
+  const several = !!subject && story.things.filter((t) => t.kind === kind).length > 1;
+  if (shared.length) return paintedApart(mine, said) || (several && !drawn) ? 'MAYBE' : 'YES';
+  if (several) return drawn?.t === subject ? 'MAYBE' : null;
+  if (x.model && !subject) return paintedApart(mine, said) ? null : 'DOUBT';
+  if (!mine.length || !theirs.length) return 'YES';
+  // A word the storyboard has of its own one says of no other: "Old sailing ship" may be the Mary Celeste.
+  const whose = (words: string[]) => words.some((w) => !BODY.test(w) && !MAKE.test(w) && !onlyDescribes(w));
+  const unlike = theirs.filter((w) => !wordsOf(subject).has(w));
+  const another = whose(mine) && !drawnAsOf(p.name, p.description) && whose(unlike);
+  return another || paintedApart(mine, said) ? null : 'MAYBE';
 }
 
 /** What a thing is full of, by its name: "sacks of cash" show the cash, "the case of the violin" no violin. */
@@ -1272,16 +1520,12 @@ const FULL_OF = new RegExp(
  * thing, one of its noun that is not told apart ("a cash box" is no "decoy box"). Its noun, not any word of the
  * drawing's name: a violin counted as drawn where the plan had a "violin case", and a safe where it had the key.
  */
-function drawnBy(
-  x: NamedThing,
-  p: { name: string; description: string },
-  things: readonly Particular[] = [],
-): 'YES' | 'MAYBE' | null {
-  if (p.name.trim().toLowerCase() === x.name.toLowerCase()) return 'YES';
+function drawnBy(x: NamedThing, drawing: Named, story: StoryOwn = NO_STORY): Same {
+  const p = withSort(drawing, story);
+  if ([p.name, drawing.name].some((name) => name.trim().toLowerCase() === x.name.toLowerCase())) return 'YES';
   if (!x.noun) return null;
   const kind = largeKindOf(p.name, p.description)?.kind;
-  const [mine, its] = [isVehicle(x.kind), isVehicle(kind)];
-  if (mine || its) return mine && its ? sameVehicle(x, p, things) : null;
+  if (isVehicle(x.kind) || x.unread || isVehicle(kind)) return sameVehicle(x, p, story);
   if ([p.name, p.description].some((t) => nounOf(t) === x.noun) && !toldApart(x, p)) return 'YES';
   // "Street lamp" and "lamp post", "luggage cart" and "luggage trolley": one kind by two nouns, and a word in common.
   const words = new Set(wordsIn(x.name).filter((w) => !NOT_THE_THING.has(w) && !onlyDescribes(w)));
@@ -1292,17 +1536,23 @@ function drawnBy(
 }
 
 /** The drawing of a thing among some: the one its words say, else one that may be it. */
-const drawingOf = <P extends { name: string; description: string }>(
+const drawingOf = <P extends Named>(
   x: NamedThing,
   drawings: readonly P[],
-  things: readonly Particular[] = [],
+  story: StoryOwn = NO_STORY,
 ): P | undefined =>
-  drawings.find((p) => drawnBy(x, p, things) === 'YES') ?? drawings.find((p) => drawnBy(x, p, things));
+  drawings.find((p) => drawnBy(x, p, story) === 'YES') ?? drawings.find((p) => drawnBy(x, p, story) === 'MAYBE');
 
-/** The plan's drawing of a thing a new story's shot names, under whatever name the plan has it (KI-981). */
+/**
+ * The plan's drawing of a thing a new story's shot names, under whatever name the plan has it (KI-981). Where two may
+ * be it and no word says which, none is: the bank's car would be shown for the thief's.
+ */
 export const plannedThing = (plan: Pick<CastPlan, 'props'>, object: string): CastPlan['props'][number] | undefined => {
   const name = thingNamed(object);
-  return name ? drawingOf(asThing(name), plan.props) : undefined;
+  const x = name ? asThing(name) : null;
+  if (!x) return undefined;
+  const maybe = plan.props.filter((p) => drawnBy(x, p) === 'MAYBE');
+  return plan.props.find((p) => drawnBy(x, p) === 'YES') ?? (maybe.length === 1 ? maybe[0] : undefined);
 };
 
 /**
@@ -1369,7 +1619,7 @@ const isHandled = (x: Pick<NamedThing, 'noun' | 'kind'>, words: string): boolean
  *
  * Not one that the shot's place has in its picture, or that its people wear, unless the shot has it held, carried or
  * stolen; nor one a vehicle of the plan is taken for: `there` names those, for the notes. `refused`: what code makes
- * no drawing of by itself (mayBeAdded).
+ * no drawing of by itself (mayBeAdded). `unread`: a vehicle whose kind no word says, which would be drawn as a toy.
  */
 function thingsShown(
   plan: Pick<CastPlan, 'props' | 'sets' | 'characters'>,
@@ -1380,8 +1630,13 @@ function thingsShown(
     words?: readonly StageWord[];
   },
   alone: (shot: ShotInput) => boolean,
-  things: readonly Particular[],
-): { missing: ShownThing[]; there: (ShownThing & { where: string })[]; refused: ShownThing[] } {
+  story: StoryOwn,
+): {
+  missing: ShownThing[];
+  there: (ShownThing & { where: string })[];
+  refused: ShownThing[];
+  unread: ShownThing[];
+} {
   const period = (ctx.visual ?? DEFAULT_VISUAL_POLICY).periodCostume ? ', a period object' : '';
   // Who and where the story is about, by their nouns: "the courier" and "the vault" are no props of its shots.
   const cast = ctx.subjects.filter((s) => !['VEHICLE', 'OBJECT', 'PRODUCT', 'DOCUMENT'].includes(s.spec.kind));
@@ -1389,6 +1644,7 @@ function thingsShown(
   const out: ShownThing[] = [];
   const had: (ShownThing & { where: string })[] = [];
   const refused: ShownThing[] = [];
+  const unread: ShownThing[] = [];
   /** One line for a thing of one name (and of one reason), with all its shots. */
   const put = <T extends ShownThing>(list: T[], x: T, as: (y: T) => boolean = () => true) => {
     const same = list.find((y) => y.name.toLowerCase() === x.name.toLowerCase() && as(y));
@@ -1411,45 +1667,56 @@ function thingsShown(
     const only = empty ? objects.find((o) => mayBeAdded(o.name, !stagedMap(shot))) : undefined;
     for (const object of objects) {
       const { name } = object;
-      const thing = asThing(name, period);
+      const thing = asThing(name, period, story);
       const promised = namesThing(thing, said);
       // A shot with nobody and none it may show says so of all of them: its picture is its place alone.
       if (!promised && object !== only && (!empty || only)) continue;
       const x: ShownThing = { ...thing, shots: [shot.key], names: [name], promised };
       if (object !== only && others.has(x.noun)) continue;
-      const drawing = drawingOf(x, plan.props, things);
-      if (drawing) {
-        const where = `the plan's "${drawing.name}" is taken for it`;
-        if (drawnBy(x, drawing, things) === 'MAYBE') put(had, { ...x, where }, (y) => y.where === where);
+      const same = plan.props.map((p) => ({ name: `"${p.name}"`, is: drawnBy(x, p, story) })).filter((p) => p.is);
+      if (same.some((p) => p.is === 'YES')) continue;
+      if (same.length) {
+        const taken = same.length === 1 && same[0]!.is === 'MAYBE';
+        const where = `the plan's ${same.map((p) => p.name).join(' or ')} ${taken ? 'is taken for it' : 'may be it'}`;
+        put(had, { ...x, where }, (y) => y.where === where);
         continue;
       }
       const handled = object === only || [object.said, ...must].some((words) => isHandled(x, words));
-      const inPlace = !!place && isThere(x, `${place.name}. ${place.description}`);
-      if (object !== only && (!mayBeAdded(name) || FURNITURE.test(x.noun))) {
+      // One the storyboard gave its plain word is there by its own name, or by that word: not as any car of a street.
+      const byName = x.name === name ? x : { ...x, name, kind: null };
+      const has = (words: string) =>
+        isThere(byName, words) || (x !== byName && isThere({ ...x, noun: nounOf(x.name), kind: null }, words));
+      const inPlace = !!place && has(`${place.name}. ${place.description}`);
+      if (object !== only && (!mayBeAdded(x.name) || FURNITURE.test(nounOf(x.name)))) {
         if (!inPlace) put(refused, x);
         continue;
       }
-      if (!handled && (inPlace || isThere(x, worn))) {
+      if (!handled && (inPlace || has(worn))) {
         const where = inPlace ? `its place "${place!.key}" has one in its words` : 'its people wear one';
         put(had, { ...x, where }, (y) => y.where === where);
         continue;
       }
-      const same = drawingOf(x, out, things);
-      if (!same) {
+      if (x.unread) {
+        put(unread, x);
+        continue;
+      }
+      const before = drawingOf(x, out, story);
+      if (!before) {
         out.push(x);
         continue;
       }
-      if (!same.shots.includes(shot.key)) same.shots.push(shot.key);
-      if (!same.names.some((n) => n.toLowerCase() === name.toLowerCase())) same.names.push(name);
-      same.promised ||= promised;
+      if (!before.shots.includes(shot.key)) before.shots.push(shot.key);
+      if (!before.names.some((n) => n.toLowerCase() === name.toLowerCase())) before.names.push(name);
+      before.promised ||= promised;
     }
   }
   const most = (a: ShownThing, b: ShownThing) =>
     b.shots.length - a.shots.length || Number(b.promised) - Number(a.promised);
   return {
     missing: out.sort(most),
-    there: had.filter((x) => !drawingOf(x, out, things)),
+    there: had.filter((x) => !drawingOf(x, out, story)),
     refused,
+    unread,
   };
 }
 
@@ -1460,7 +1727,7 @@ function thingsShown(
  */
 function seenWide(
   set: CastPlan['sets'][number],
-  ctx: { shots: readonly ShotInput[]; subjects: readonly SubjectInput[] },
+  ctx: { shots: readonly ShotInput[]; subjects: readonly SubjectInput[]; story: StoryOwn },
 ): boolean {
   const here = ctx.shots.filter((s) => choreographed(s) && set.shots.includes(s.key));
   if (isMapPicture(set) || here.some(stagedMap)) return true;
@@ -1473,7 +1740,8 @@ function seenWide(
     // What the shot must show counts where its picture's own words have it too: "a card shows the helicopter" has none.
     const seen = new Set(kindsIn(s.spec.description));
     const must = s.spec.mustShow.flatMap((m) => kindsIn(m.detail)).filter((kind) => seen.has(kind));
-    return shown.some((x) => x && vehicle(vehicleKindOf(x.name))) || must.some(vehicle);
+    const called = (name: string) => withSort({ name, description: '' }, ctx.story).name;
+    return shown.some((x) => x && vehicle(vehicleKindOf(called(x.name)))) || must.some(vehicle);
   });
 }
 
@@ -1545,7 +1813,7 @@ export function planTold(notes: readonly string[], staged: readonly string[] = [
   return [
     ...(plain ? [`writing taken out of the words of ${plain} drawing(s)`] : []),
     ...(refused ? [`${refused} item(s) of the plan refused (the report says why)`] : []),
-    ...notes.filter((n) => n.startsWith(LEFT_THINGS)),
+    ...notes.filter((n) => n.startsWith(LEFT_THINGS) || n.startsWith(UNREAD_VEHICLE)),
   ];
 }
 

@@ -6,9 +6,10 @@ import { visualPolicy } from '../visual-policy.ts';
 import { buildScenes } from './build.ts';
 import { DEFAULT_PROP_SIZE, checkCastPlan, type ArtDirectionOutput } from './direction.ts';
 import { MAX_PROP_HEIGHT, PERSON_HEIGHT, plannedPropHeight, type PlannedScene } from './plan.ts';
+import { largeKindsNamed } from './place-words.ts';
 import { holdsStanding } from './prop-cuts.ts';
-import { MAX_LARGE_PROP_HEIGHT, inTheHand, largeKindOf, largeSprites, likelySizeOf } from './scale.ts';
-import { realSizeOf, sizeOnlyOf, thingHead } from './scale.ts';
+import { MAX_LARGE_PROP_HEIGHT, drawnAsOf, inTheHand, largeKindOf, largeSprites, likelySizeOf } from './scale.ts';
+import { largeThingOf, realSizeOf, sizeOnlyOf, thingHead } from './scale.ts';
 import { spritePath, type CastIndex } from './types.ts';
 
 /**
@@ -59,6 +60,42 @@ describe('a tall thing that stands on the ground is known by its name and drawn 
     const cast: CastIndex = { characters: [], sets: [], props: [{ key: 'long-ladder', name: 'Long ladder', description: 'A long straight grey aluminium ladder with evenly spaced rungs.' }] };
     const p = swPlan(ad([{ key: 'long-ladder', name: 'the way down', description: 'what they climb down', reuse: true, sizeVsPerson: 0.3 }]), cast);
     expect(p.props.find((x) => x.key === 'long-ladder')).toMatchObject({ reuse: true, sizeVsPerson: 1.5, large: true });
+  });
+});
+
+describe('KI-981: the words for ships that steam and cars that are saloons', () => {
+  it('a steamer and a steamship are ships, and one for the kitchen is none', () => {
+    for (const name of ['Steamer', 'Paddle steamer', 'The old steamship', 'Paddle steamers']) {
+      expect(largeKindOf(name), name).toEqual({ kind: 'ship', size: 1.6 });
+    }
+    expect(largeThingOf('Paddle steamer')).toBe(largeThingOf('Steamship'));
+    for (const name of ['Bamboo steamer', 'Rice steamer', 'Clothes steamer']) {
+      expect(largeKindOf(name), name).toBeNull();
+    }
+  });
+
+  it('a saloon is a car with its doors, its make or its colour said; any other is a bar', () => {
+    const car = ['Saloon car', 'Four-door saloon', 'a 4-door 1960s saloon', 'Black saloon', 'Nissan Cedric saloon'];
+    for (const name of [...car, 'a dark blue Toyota Corolla saloon', 'a black four-door Nissan Cedric saloon']) {
+      expect(largeKindOf(name), name).toEqual({ kind: 'car', size: 0.8 });
+    }
+    const bar = ['Saloon', 'The old saloon', 'Western saloon', 'a red wooden saloon', 'Saloon door'];
+    for (const name of [...bar, 'Black saloon bar', 'a dusty saloon with a white piano', 'the Silver Dollar saloon']) {
+      expect(largeKindOf(name), name).toBeNull();
+    }
+    // A place's words: the bar has no car standing in it.
+    expect([...largeKindsNamed('Saloon', 'a dusty old saloon with swinging doors').keys()]).toEqual([]);
+    expect([...largeKindsNamed('Yard', 'a yard with a black saloon parked by the gate').keys()]).toEqual(['car']);
+  });
+
+  it("the cars of story 2's Tokyo are cars by their model alone, and what is only named after one is none", () => {
+    for (const name of ['Nissan Cedric', 'The stolen Toyota Corolla', 'Toyota Crown', 'Corolla']) {
+      expect(largeKindOf(name), name).toEqual({ kind: 'car', size: 0.8 });
+      expect(drawnAsOf(name), name).toBe('car');
+    }
+    for (const name of ['Nissan Cedric key', 'Toy Corolla', 'Photo of the Nissan Cedric', 'Crown', 'Skyline']) {
+      expect(largeKindOf(name), name).toBeNull();
+    }
   });
 });
 
