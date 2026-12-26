@@ -306,7 +306,7 @@ export function EpisodeUse({ use, on, onChange }: { use: EpisodeUseView; on: boo
           </label>
           <p className="text-xs">
             {on
-              ? 'The episode waits for the new video and asks you about it. If it is not made, you are offered the earlier one again.'
+              ? 'The episode waits for the new video and asks you about it. Once it is finished, it takes the place of the earlier one. If it is not made, you are offered the earlier one again.'
               : 'Leave it off, and the new video is made and paid for, but the episode keeps the earlier one.'}
           </p>
         </>
@@ -613,7 +613,7 @@ export function RenderDetail({ render: r, channel, reportRead = { state: 'READ' 
           The render failed: {plainReason(r.error).replace(/\.$/, '')}. {!retries ? NO_RETRY_SAID : r.jobId ? `${RETRY_SAID} ${AGAIN_SAID}` : AGAIN_SAID}
         </p>
       )}
-      {r.status === 'FAILED' && retries && r.jobId && <RenderRetry projectId={r.projectId} jobId={r.jobId} busy={busy} />}
+      {r.status === 'FAILED' && retries && r.jobId && <RenderRetry key={r.jobId} projectId={r.projectId} jobId={r.jobId} busy={busy} />}
       {/* A film's captions, if any, are drawn into its picture. A story's are not: they are laid over it (KI-988). */}
       {r.videoUrl && (
         <StoryPlayer
@@ -665,7 +665,8 @@ function RenderRetry({ projectId, jobId, busy }: { projectId: string; jobId: str
     },
   });
   const ask = retryAsk(jobId, inbox.data?.cards);
-  // Once it was sent the page shows the render waiting to start; until that is read, it is not offered twice.
+  // Once it was sent the render waits to start (retryJob), which the page shows; until that is read, it is not offered
+  // twice. A second failure is another job's, with a Retry of its own.
   const off = busy || retry.isPending || retry.isSuccess;
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1" data-render-retry={projectId}>

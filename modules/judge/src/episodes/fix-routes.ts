@@ -20,7 +20,7 @@ import { z } from 'zod';
 import { projectCaps, renderMaxCostUsd, spentUsd } from '../budget.ts';
 import { EPISODE_BUDGET_GRANTED, EpisodeBudgetGrantData, commitmentUsd, episodeBudget, grantCommitment, reopenStory, type EpisodeBudget } from './budget.ts';
 import type { Applied, DirectorCtx, EpisodeSnapshot, HoldSpec } from './director-ctx.ts';
-import { ownerAnswer } from './steps/common.ts';
+import { episodeShortKey, ownerAnswer } from './steps/common.ts';
 
 /**
  * The fix routes of a cut sent back (docs/design/ANTHOLOGY_EPISODES.md §9.5): by QA (a blocking finding: the FINAL
@@ -478,9 +478,21 @@ export type EpisodeLock = (tx: Tx, id: string) => Promise<{ frameProjectId: stri
  * Grants `usd` to a member of the episode (its frame, or a story being fixed) as the owner's answer to the budget hold
  * `holdKey`, recorded on the grant (EPISODE_BUDGET_GRANTED's `holdKey`): one answer, one grant (grantAnswer). The
  * commitment is checked against the episode cap under the episode's lock; when it does not fit nothing is written and
- * the owner is told what to raise (a budget hold, key `<holdKey>:episode`).
+ * the owner is told what to raise (a budget hold, key episodeShortKey). KI-984, `keep`: the way back to a finished
+ * video whose render again this pays for: without it the only ways on were a larger budget or no episode at all.
  */
-export async function grantFor(ctx: DirectorCtx, a: { projectId: string; usd: number; to: string; what: string; holdKey: string; lockEpisode: EpisodeLock }): Promise<HoldSpec | null> {
+export async function grantFor(
+  ctx: DirectorCtx,
+  a: {
+    projectId: string;
+    usd: number;
+    to: string;
+    what: string;
+    holdKey: string;
+    lockEpisode: EpisodeLock;
+    keep?: EpisodeHoldChoice | undefined;
+  },
+): Promise<HoldSpec | null> {
   return ctx.db.$transaction(async (tx) => {
     const e = await a.lockEpisode(tx, ctx.episodeId);
     if (!e) return null;
@@ -490,9 +502,9 @@ export async function grantFor(ctx: DirectorCtx, a: { projectId: string; usd: nu
       return {
         kind: 'budget',
         code: 'budget',
-        key: `${a.holdKey}:episode`,
+        key: episodeShortKey(a.holdKey),
         message: `The episode cannot afford to grant ${a.to} ${usd(x)} for ${a.what}: it has ${usd(budget.committedUsd)} committed of its ${usd(budget.episodeCapUsd)} cap. Raise the episode's cap, then go on`,
-        choices: [{ action: 'CONTINUE', label: "Go on: the episode's cap is raised" }],
+        choices: [{ action: 'CONTINUE', label: "Go on: the episode's cap is raised" }, ...(a.keep ? [a.keep] : [])],
         numbers: { requestedUsd: x, committedUsd: budget.committedUsd, capUsd: budget.episodeCapUsd },
       } satisfies HoldSpec;
     }
@@ -654,6 +666,7 @@ interface RenderRoomCtx {
  * What a story's render again needs and may spend: the estimate, the most one render may cost, what the story has left,
  * and what a grant has to add (renderMoney). KI-984: what is left is read below zero too. Counted as nothing, a story
  * far over its share was granted the render's price alone, still had too little, and the same question came back.
+ * `episodeNeedsUsd`: what the episode's budget has to be for that grant, where it is less (null: it has the room).
  */
 export async function renderRoom(db: Db, ctx: RenderRoomCtx, projectId: string, storyboard: { id: string; version: number }) {
   const fixes = ctx.deps.fixes!;
@@ -663,7 +676,12 @@ export async function renderRoom(db: Db, ctx: RenderRoomCtx, projectId: string, 
   const capUsd = budget.members.find((m) => m.projectId === projectId)?.capUsd ?? budget.storyCapUsd;
   const left = capUsd - (await spentUsd(db, projectId));
   const { totalUsd } = estimate;
-  return { blocked: estimate.blocked, totalUsd, ceilingUsd: caps.animationUsd, ...renderMoney({ totalUsd, ceilingUsd: caps.animationUsd, left }) };
+  const money = renderMoney({ totalUsd, ceilingUsd: caps.animationUsd, left });
+  // As grantFor counts it when the owner says yes. A story out of the episode is granted nothing.
+  const asks = money.grantUsd > 0 && budget.members.some((m) => m.projectId === projectId && !m.archived);
+  const needs = asks ? budget.committedUsd + grantRiseUsd(budget, projectId, money.grantUsd) : 0;
+  const episodeNeedsUsd = needs > budget.episodeCapUsd + 1e-9 ? needs : null;
+  return { blocked: estimate.blocked, totalUsd, ceilingUsd: caps.animationUsd, ...money, episodeNeedsUsd };
 }
 
 /** A render again of one story, as its owner asked for it (KI-984): what it carries, and the holds it may end in. */
@@ -714,7 +732,8 @@ export async function askForRender(ctx: DirectorCtx, snap: EpisodeSnapshot, a: R
     const room = await renderRoom(db, ctx, projectId, storyboard);
     const said = await askedUsd(db, snap.episode.frameProjectId, budgetKey);
     if (room.grantUsd > 0 && room.riseUsd <= said + 0.005) {
-      const hold = await grantFor(ctx, { projectId, usd: room.grantUsd, to: lowerFirst(story), what: a.what, holdKey: budgetKey, lockEpisode: lock });
+      const grant = { projectId, usd: room.grantUsd, to: lowerFirst(story), what: a.what, holdKey: budgetKey };
+      const hold = await grantFor(ctx, { ...grant, lockEpisode: lock, keep: a.keep });
       if (hold) return { hold };
     }
   }

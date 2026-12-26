@@ -956,7 +956,8 @@ describe('KI-968: a finished story is never dropped, lost or left without a butt
  * runs it) at a MOCK estimate: nothing is drawn or paid.
  */
 describe('KI-984: a finished story is made again as its owner says, from the episode and from its Animation page', () => {
-  async function kept(slug: string) {
+  /** `escalated`: on a channel above L0, whose Judge would not pass story 2's render: its Autopilot asks its owner. */
+  async function kept(slug: string, o: { escalated?: boolean } = {}) {
     const s = await start();
     const ep = await pilotOrdering(s, slug);
     s.studio.judgements.EPISODE = [{ score: 9 }];
@@ -964,7 +965,9 @@ describe('KI-984: a finished story is made again as its owner says, from the epi
     await cancelQueued(db, ep.id);
     for (const p of [ep.p2, ep.p3]) await narrated(db, p, 300_000, ep.profile);
     expect(await ep.look()).toMatchObject({ status: 'PRODUCING' });
-    const r = await renderedAndAdvised(s, ep.p2, { verdict: 'SEND_BACK', summary: 'The map covers the narrator (test).', score: 4 });
+    const r = o.escalated
+      ? await renderedAndEscalated(s, ep.p2)
+      : await renderedAndAdvised(s, ep.p2, { verdict: 'SEND_BACK', summary: 'The map covers the narrator (test).', score: 4 });
     const scenes = { list: [{ shotKey: 'SH001', startMs: 0, endMs: 60_000 }, { shotKey: 'SH002', startMs: 60_000, endMs: 300_000 }] };
     await db.animationRender.update({ where: { id: r.renderId }, data: { report: { durationMs: 300_000, narrationOffsetMs: 400, scenes } } });
     expect(await ep.look()).toMatchObject({ outcome: 'HELD' });
@@ -985,6 +988,42 @@ describe('KI-984: a finished story is made again as its owner says, from the epi
     const notes = async () => (await db.reviewNote.findMany({ where: { projectId: ep.p2, targetKind: 'render', targetRef: r.renderId } })).map((n) => n.text);
     return { s, ep, r, again, jobs, segment, fails, notes };
   }
+
+  /** A story's finished render the Judge would not pass on a channel at L1, escalated to its owner by its Autopilot. */
+  async function renderedAndEscalated(s: Run, projectId: string) {
+    await db.channel.updateMany({ data: { autonomyLevel: 'L1' } });
+    const r = await rendered(db, projectId);
+    s.studio.judgements.ANIMATION = [{ verdict: 'ESCALATE', summary: 'The map covers the narrator (test).', score: 4 }];
+    await s.c.autopilot.advance(projectId, 'ANIMATION_RENDER succeeded');
+    await quiet(s.c);
+    const where = { projectId, type: 'AUTOPILOT_ACTION', data: { path: ['action'], equals: 'ESCALATED' } };
+    return { ...r, eventId: (await db.projectEvent.findFirstOrThrow({ where, orderBy: { createdAt: 'desc' } })).id };
+  }
+
+  it.each([
+    ['at L0, on the Judge’s advice', false],
+    ['above L0, on its escalation', true],
+  ])('sent back while another story is animated, it says that it waits, and asks nothing more of its owner (%s)', async (_, escalated) => {
+    const { s, ep, jobs } = await kept(escalated ? 'say-what-l1-fix-waits' : 'say-what-l0-fix-waits', { escalated });
+    const lane = async () => {
+      const { progress } = await ep.page();
+      const l = progress.stories.find((x) => x.projectId === ep.p2)!;
+      return { state: l.state, doing: l.doing, needsYou: l.needsYou, listed: progress.needsYou.filter((n) => n.story === l.n) };
+    };
+    expect(await lane()).toMatchObject({ state: 'YOU' });
+    const { phaseSeq } = await db.project.findUniqueOrThrow({ where: { id: ep.p3 } });
+    const other = await db.job.create({ data: { projectId: ep.p3, type: 'ANIMATION_RENDER', status: 'RUNNING', phaseSeq, startedAt: new Date() } });
+    await s.call('POST', `/api/episodes/${ep.id}/resume`, { action: 'CHANGE', note: 'Move the map to the side (test).' });
+    for (let i = 0; i < 2; i++) await ep.look();
+    // It said that the Judge was watching it at L0, and above L0 that the escalation they had just answered was theirs.
+    expect(await lane()).toEqual({ state: 'WAIT', doing: EPISODE_PROGRESS_WORDS.wait.AGAIN, needsYou: null, listed: [] });
+    expect(await jobs()).toEqual([]);
+    // Its turn: its render is asked for, and waits for a worker.
+    await db.job.update({ where: { id: other.id }, data: { status: 'SUCCEEDED', completedAt: new Date() } });
+    for (let i = 0; i < 2; i++) await ep.look();
+    expect(await jobs()).toHaveLength(1);
+    expect(await lane()).toEqual({ state: 'WAIT', doing: EPISODE_PROGRESS_WORDS.wait.QUEUED, needsYou: null, listed: [] });
+  });
 
   it('says the price first, takes the words, asks for one render; a failed one can be retried where it failed, never beside another', async () => {
     const { s, ep, r, again, jobs, segment, fails, notes } = await kept('say-what-l0-fix');
@@ -1019,7 +1058,11 @@ describe('KI-984: a finished story is made again as its owner says, from the epi
     const { phaseSeq } = await db.project.findUniqueOrThrow({ where: { id: ep.p2 } });
     const olderInput = { ...input, renderId: r.renderId };
     const older = await db.job.create({ data: { projectId: ep.p2, type: 'ANIMATION_RENDER', status: 'FAILED', phaseSeq, error: 'boom (test)', input: olderInput } });
+    const tried = await db.animationRender.findFirstOrThrow({ where: { projectId: ep.p2, jobId: job!.id } });
     await s.call('POST', `/api/jobs/${job!.id}/retry`, undefined, 202);
+    // From the tap on it waits to start; the page went on saying that it had failed until a worker took it.
+    const renders = await s.call<{ id: string; status: string }[]>('GET', `/api/projects/${ep.p2}/animation/renders`);
+    expect(renders.find((x) => x.id === tried.id)).toMatchObject({ status: 'QUEUED' });
     const before = (await jobs()).length;
     for (const id of [job!.id, older.id]) expect(await s.call<{ message: string }>('POST', `/api/jobs/${id}/retry`, undefined, 409)).toMatchObject({ message: expect.stringMatching(/already queued.*wait for it to finish/) });
     await s.call('POST', `/api/projects/${ep.p2}/animation/renders`, { storyboardId: r.storyboardId, version: 1, confirm: true, maxCostUsd: 2 }, 409);

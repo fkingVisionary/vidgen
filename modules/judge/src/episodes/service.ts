@@ -1061,7 +1061,9 @@ export class EpisodeService {
   /**
    * What the render "Fix this" asks for on the episode's page may spend, read as the Director reads it when it asks for
    * it (askForRender), so its owner sees the price and the limit before they send their words (DIRECTOR-3). `shortUsd`:
-   * what they are asked to allow first, because the story's share does not cover it. Null: no storyboard to render.
+   * what they are asked to allow first, because the story's share does not cover it. Where the episode's budget has no
+   * room for that either, their yes to it could start nothing: they are told before they send anything, and the episode
+   * is not put on hold for it. Null: no storyboard to render.
    */
   async renderAgainRoom(projectId: string, fixes: { animation: Pick<AnimationService, 'estimate'>; renderCeilingUsd: number }): Promise<Pick<RenderAgainView, 'aboutUsd' | 'limitUsd' | 'shortUsd' | 'blocked'> | null> {
     const { db, videoCeilingUsd } = this.deps;
@@ -1070,7 +1072,11 @@ export class EpisodeService {
     if (!project?.episodeId || !storyboard) return null;
     const room = await renderRoom(db, { deps: { fixes, videoCeilingUsd }, episodeId: project.episodeId }, projectId, storyboard);
     const over = room.totalUsd !== null && room.totalUsd > room.ceilingUsd;
-    const blocked = room.blocked ?? (over ? `The render is over the most one render may cost ($${room.ceilingUsd.toFixed(2)})` : null);
+    const tooDear = over ? `The render is over the most one render may cost ($${room.ceilingUsd.toFixed(2)})` : null;
+    const needs = room.episodeNeedsUsd === null ? null : Math.ceil(Math.round(room.episodeNeedsUsd * 100) / 100);
+    const first = `It has to be at least $${needs} first: change it with “Change budget” on the episode’s page`;
+    const noRoom = needs === null ? null : `The episode’s budget has no room for it. ${first}`;
+    const blocked = room.blocked ?? tooDear ?? noRoom;
     const limitUsd = room.totalUsd === null || over ? null : renderMaxCostUsd(Math.min(room.ceilingUsd, room.remainingUsd + room.riseUsd), room.totalUsd);
     return { aboutUsd: room.totalUsd, limitUsd, shortUsd: room.riseUsd, blocked };
   }

@@ -790,6 +790,35 @@ describe('one render at a time, wherever it is asked for (KI-984)', () => {
     expect(await s.count()).toBe(3);
   });
 
+  it('the failed render waits with its Retry from the tap on, not from when a worker starts it; no other render is touched', async () => {
+    const s = await failedRender();
+    const { storyboardId } = s.job.input as { storyboardId: string };
+    const row = (over: Prisma.AnimationRenderUncheckedCreateInput | Record<string, unknown>) => db.animationRender.create({ data: { projectId: s.p.id, storyboardId, storyboardVersion: 1, maxCostUsd: 1, ...over } });
+    const ended = { finishedAt: new Date(0), jobId: s.job.id };
+    const failed = await row({ ...ended, status: 'FAILED', error: 'boom (test)' });
+    const finished = await row({ ...ended, status: 'SUCCEEDED' });
+    const another = await row({ status: 'FAILED', error: 'an older one (test)' });
+    const retried = await service.retryJob(s.job.id, 'owner');
+    const of = (id: string) => db.animationRender.findUniqueOrThrow({ where: { id } });
+    expect(await of(failed.id)).toMatchObject({ status: 'QUEUED', jobId: retried.id, error: null, finishedAt: null });
+    expect(await of(finished.id)).toMatchObject({ status: 'SUCCEEDED', jobId: s.job.id });
+    expect(await of(another.id)).toMatchObject({ status: 'FAILED', error: 'an older one (test)' });
+    // It fails again before its own code could say so: its row is closed by that job, as any other's is.
+    await db.$transaction((tx) => service.onJobFailed(tx, retried));
+    expect(await of(failed.id)).toMatchObject({ status: 'FAILED', jobId: retried.id, error: RENDER_UNFINISHED_NOTE });
+  });
+
+  it('a render whose job could not read what it was asked for keeps saying so: no Retry can help it', async () => {
+    const s = await failedRender();
+    const { storyboardId } = s.job.input as { storyboardId: string };
+    const error = "NonRetryableError: The render job's input cannot be read: fixes.*.0: Too big (test)";
+    const job = await db.job.update({ where: { id: s.job.id }, data: { error } });
+    const data = { projectId: s.p.id, storyboardId, storyboardVersion: 1, maxCostUsd: 1, jobId: job.id };
+    const row = await db.animationRender.create({ data });
+    await db.$transaction((tx) => service.onJobFailed(tx, job));
+    expect(await db.animationRender.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({ status: 'FAILED', error });
+  });
+
   it('what goes with a render is done first, in its transaction: kept with it, and undone where it is refused', async () => {
     const s = await failedRender();
     const gives = (note: string) => async (tx: Prisma.TransactionClient) => void (await tx.project.update({ where: { id: s.p.id }, data: { description: note } }));

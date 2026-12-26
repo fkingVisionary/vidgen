@@ -118,7 +118,13 @@ export const OWNER_HOLD_WORDS = {
   /** A step the episode's budget has no room for (a change to the finished video; more allowed for one step). */
   budgetShortFor: 'There is not enough left in this episode’s budget to {what}.',
   budgetRaiseTo: 'It needs to be at least ${one}.',
-  budgetFor: { fix: 'fix the video', allow: 'allow {usd} more for one step' },
+  budgetFor: {
+    fix: 'fix the video',
+    allow: 'allow {usd} more for one step',
+    again: 'make {story} again with your change',
+  },
+  /** KI-984: said after them where the finished video can be kept instead of making it again. */
+  budgetOrKeep: 'Or keep the finished video as it is.',
   /**
    * A step that needs more than is left of its own part of the budget (the presenter's parts, or one story's share).
    * Raising the episode's budget does not answer it: "Go on" allows the amount its choice names, for that step alone.
@@ -702,7 +708,13 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
       const fix = afford ? null : /^Cut v\d+ needs .+, which commits about \$(\d+(?:\.\d+)?): /.exec(raw);
       if (afford || fix) {
         const more = Number((afford ?? fix)![1]);
-        sentence = `${fill(W.budgetShortFor, { what: fix ? W.budgetFor.fix : fill(W.budgetFor.allow, { usd: money(more) }) })}${raiseTo(more)}`;
+        // KI-984: a story made again as its owner asked (they allowed its price already): it is said what for, and that
+        // the finished video can be kept instead, where that is offered.
+        const again = !!afford && / for its render again as its owner asked: /.test(raw);
+        const step = again ? W.budgetFor.again : W.budgetFor.allow;
+        const what = fix ? W.budgetFor.fix : fill(step, { story: story ?? 'the story', usd: money(more) });
+        const orKeep = input.choices.some((c) => c.action === 'ACCEPT') ? ` ${W.budgetOrKeep}` : '';
+        sentence = `${fill(W.budgetShortFor, { what })}${raiseTo(more)}${orKeep}`;
         choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, C.raiseCap, null) : generic(c)));
         break;
       }

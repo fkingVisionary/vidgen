@@ -551,6 +551,8 @@ interface ActionRow {
   render_again?: boolean;
   /** The Judge's advice on a finished render whose hold the owner answered with "I will re-plan it" (KI-968). */
   replan?: boolean;
+  /** When the owner sent the finished render back with their words, while that is their newest answer on it. */
+  fix_asked_at?: Date | null;
 }
 
 /** The fields of an AUTOPILOT_ACTION event the progress view reads. */
@@ -692,16 +694,27 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
        ORDER BY r.project_id, ${FINISHED_RENDER}, r.created_at DESC, r.id DESC`,
     // V4: the Autopilot's newest action on each member since it came to its status (an escalation open, a render passed).
     // KI-510: with whether its owner went on from its hold: "Render it again" on a failed render (render_again), or, on
-    // a finished one the Judge only advised on, "I will re-plan it" (replan, KI-968).
+    // a finished one the Judge only advised on, "I will re-plan it" (replan, KI-968). KI-984: and with when they sent
+    // it back with their words, until they keep it instead, there or on a hold about its new render (storyFix).
     db.$queryRaw<ActionRow[]>`
       SELECT a.project_id, a.data, a.message, a.created_at,
              (a.data ->> 'action' = 'ESCALATED' AND a.data ->> 'code' = 'render-failed' AND a.went_on) AS render_again,
-             (a.data ->> 'action' = 'ADVISED' AND a.data ->> 'gate' = 'ANIMATION' AND a.went_on) AS replan
+             (a.data ->> 'action' = 'ADVISED' AND a.data ->> 'gate' = 'ANIMATION' AND a.went_on) AS replan,
+             (SELECT CASE WHEN r.data ->> 'action' = 'CHANGE' THEN r.created_at END
+                FROM project_events h
+                JOIN project_events r ON r.project_id = h.project_id AND r.type = ${EPISODE_RESUMED}
+                                     AND r.data ->> 'escalationId' = h.id::text
+               WHERE h.project_id = a.frame_project_id AND h.type = ${EPISODE_ESCALATED}
+                 AND COALESCE(r.data ->> 'by', '') <> 'director' AND r.created_at >= a.status_changed_at
+                 AND (h.data ->> 'key' LIKE ${MEMBER_ESCALATED_KEY} || a.project_id::text || ':%'
+                      OR (r.data ->> 'action' = 'ACCEPT'
+                          AND h.data ->> 'key' ~ ('^story-render(-budget)?:' || a.project_id::text || ':')))
+               ORDER BY r.created_at DESC, r.id DESC LIMIT 1) AS fix_asked_at
         FROM (SELECT n.*, EXISTS (
                 SELECT 1 FROM project_events h JOIN project_events r ON r.project_id = h.project_id AND r.type = ${EPISODE_RESUMED} AND r.data ->> 'escalationId' = h.id::text
                  WHERE h.project_id = n.frame_project_id AND h.type = ${EPISODE_ESCALATED} AND h.data ->> 'key' = ${MEMBER_ESCALATED_KEY} || n.project_id::text || ':' || n.id::text
                    AND r.data ->> 'action' = 'CONTINUE' AND COALESCE(r.data ->> 'by', '') <> 'director') AS went_on
-                FROM (SELECT DISTINCT ON (e.project_id) e.project_id, e.id, e.data, e.message, e.created_at, ep.frame_project_id
+                FROM (SELECT DISTINCT ON (e.project_id) e.project_id, e.id, e.data, e.message, e.created_at, ep.frame_project_id, p.status_changed_at
                         FROM project_events e JOIN projects p ON p.id = e.project_id JOIN episodes ep ON ep.id = p.episode_id
                        WHERE p.episode_id IN (${idList}) AND e.type = ${EVENT.AUTOPILOT_ACTION} AND e.created_at >= p.status_changed_at
                        ORDER BY e.project_id, e.created_at DESC, e.id DESC) n) a`,
@@ -1206,12 +1219,20 @@ export function heldStoryOf(key: string | null | undefined): { projectId: string
  * A member's escalation for a step that stopped with an error, as it stands for the owner (KI-511): not theirs any more
  * once the step is being done again — the member has a job queued or running, or a render newer than the escalation
  * that has not failed (rendered again from the Animation page, say), or the owner answered its hold with "Render it
- * again" (KI-510: its Autopilot renders it at its next look). Any other escalation is as escalationOf read it.
+ * again" (KI-510: its Autopilot renders it at its next look). Nor is any escalation from before they sent the finished
+ * render back with their words (`fixAsked`, KI-984): they answered it, and its new render is next. Any other escalation
+ * is as escalationOf read it.
  */
 export function standingEscalation(
   esc: { kind: EscalationKind; message: string; at: Date } | null,
-  f: { jobsActive: boolean; render: { status: string; createdAt: Date } | null; renderAgain: boolean },
+  f: {
+    jobsActive: boolean;
+    render: { status: string; createdAt: Date } | null;
+    renderAgain: boolean;
+    fixAsked?: boolean;
+  },
 ): { kind: EscalationKind; message: string; at: Date } | null {
+  if (f.fixAsked) return null;
   if (!esc || !FAILED_ESCALATIONS.has(esc.kind)) return esc;
   if (f.jobsActive || f.renderAgain) return null;
   if (f.render && f.render.createdAt.getTime() > esc.at.getTime() && f.render.status !== 'FAILED' && f.render.status !== 'CANCELLED') return null;
@@ -1460,10 +1481,16 @@ function lanesOf(e: EpisodeRow, journey: Journey, l: Loaded): LaneFacts[] {
     // lane asks for the new render ("start its animation"), not "The Judge is watching the animation".
     const animation = render?.current_board ? render : null;
     const action = projectId ? l.actions.get(projectId) : undefined;
+    // KI-984: sent back with their words, and no render was asked for since: its new one waits for its turn.
+    const asked = action?.fix_asked_at ?? null;
+    const ended = animation?.status === 'SUCCEEDED' || animation?.status === 'FAILED';
+    const again = !!asked && !!animation && ended && animation.created_at < asked;
     const escalation = standingEscalation(escalationOf(action), {
       jobsActive: !!jobs && (jobs.running.length > 0 || jobs.queued.length > 0),
       render: render ? { status: render.status, createdAt: render.created_at } : null,
       renderAgain: !!action?.render_again,
+      // Answered for good, while its new render waits, runs and is judged: one written after their words stands.
+      fixAsked: !!asked && action!.created_at < asked,
     });
     // Advice written before this render was asked for is about the one before it: the Judge has this one.
     const replan = !!animation && !!action?.replan && action.created_at >= animation.created_at;
@@ -1478,7 +1505,7 @@ function lanesOf(e: EpisodeRow, journey: Journey, l: Loaded): LaneFacts[] {
       scriptFails: member?.scripts[0]?.status === 'IN_REVIEW' && !member.scripts[0].qualityPassed,
       running: jobs?.running ?? [],
       queued: jobs?.queued ?? [],
-      render: animation ? { status: animation.status, passed: passedRender(action), resumed: animation.status === 'RUNNING' ? resumedOf(animation.resumed) : null, interrupted: animation.status === 'QUEUED' && animation.interrupted, replan, kept } : null,
+      render: animation ? { status: animation.status, passed: passedRender(action), resumed: animation.status === 'RUNNING' ? resumedOf(animation.resumed) : null, interrupted: animation.status === 'QUEUED' && animation.interrupted, replan, kept, again } : null,
       away: jobs?.away ?? null,
       segment: segment ? { status: segment.status } : null,
       otherRendering: projectId !== null && storyIds.some((id) => id !== projectId && rendering(id)),

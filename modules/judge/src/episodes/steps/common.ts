@@ -143,6 +143,12 @@ export const STORY_RENDER_BUDGET = 'story-render-budget:';
 export const FIRST_WATCH_BUDGET = 'first-watch-budget:';
 
 /**
+ * The key of the hold that follows a yes to more money (`budgetKey`) the episode's own budget has no room for
+ * (fix-routes.ts grantFor). On a render its owner asked for again it offers "Keep it as it is" as the first one does.
+ */
+export const episodeShortKey = (budgetKey: string): string => `${budgetKey}:episode`;
+
+/**
  * KI-984: the reason EPISODE_STORY_REOPENED carries when a story's owner asked for its new video to be the one in the
  * episode (EpisodeService.useNewVideo), by which PRODUCING tells it from a story reopened for a fix: when that video is
  * not made, the earlier one is offered back.
@@ -177,7 +183,8 @@ export function storyFix(snap: Pick<EpisodeSnapshot, 'resumes'>, m: Pick<MemberS
   const of = `${m.projectId}:${m.keepable}`;
   const change = ownerAnswer(snap, `${MEMBER_ESCALATED}${of}`);
   if (change?.action !== 'CHANGE') return null;
-  const asked = [STORY_RENDER, STORY_RENDER_BUDGET].map((p) => `${p}${of}:${change.id}`);
+  const budgetKey = `${STORY_RENDER_BUDGET}${of}:${change.id}`;
+  const asked = [`${STORY_RENDER}${of}:${change.id}`, budgetKey, episodeShortKey(budgetKey)];
   if (asked.some((key) => ownerAnswer(snap, key, 'ACCEPT'))) return null;
   const last = m.lastRender;
   if (!last || last.at.getTime() <= change.createdAt.getTime()) return { change, state: 'ASK' };

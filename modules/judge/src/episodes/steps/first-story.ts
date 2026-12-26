@@ -5,7 +5,7 @@ import { budgetCheck, stepEstimateUsd } from '../../budget.ts';
 import { episodeBudget } from '../budget.ts';
 import { DIRECTOR_ACTOR, lockEpisode, startRefusal, type Applied, type CandidateSnap, type Decision, type DirectorCtx, type EpisodeSnapshot, type HoldSpec, type MemberSnap, type ResumeSnap } from '../director-ctx.ts';
 import { askForRender } from '../fix-routes.ts';
-import { EPISODE_RENDER_ACCEPTED, FIRST_WATCH_BUDGET, cannotStartHold, resumedFor } from './common.ts';
+import { EPISODE_RENDER_ACCEPTED, FIRST_WATCH_BUDGET, cannotStartHold, episodeShortKey, resumedFor } from './common.ts';
 import { endedWithout, renderAdvice, scenesOf } from './made.ts';
 import { scriptsMissingHold } from './runtime-actions.ts';
 
@@ -156,9 +156,10 @@ const quotedTitle = (c: Pick<CandidateSnap, 'key' | 'title'>) => `${c.key} "${c.
 export const firstScriptKey = (projectId: string, passId: string) => `${FIRST_SCRIPT}:${projectId}:${passId}`;
 /** Stop 2's key: story 1 and the pass on the render watched. */
 export const firstWatchKey = (projectId: string, judgementId: string) => `${FIRST_WATCH}:${projectId}:${judgementId}`;
+const FIRST_WATCH_REFUSED = 'first-watch-refused:';
 /** The key of the hold that says story 1 could not be rendered again as the owner asked at Stop 2. */
 export const firstWatchRefusedKey = (projectId: string, storyboardId: string) =>
-  `first-watch-refused:${projectId}:${storyboardId}`;
+  `${FIRST_WATCH_REFUSED}${projectId}:${storyboardId}`;
 
 /** The key of the hold that asks for what story 1's share is short of for the render of that answer (KI-984). */
 export const firstWatchBudgetKey = (projectId: string, changeId: string) => `${FIRST_WATCH_BUDGET}${projectId}:${changeId}`;
@@ -221,14 +222,46 @@ export function firstMovedOn(m: Pick<MemberSnap, 'status' | 'archived' | 'active
 }
 
 /**
+ * Story 1 on a hold its "Fix this" came to (KI-984; null: another key): its share or the episode's budget is short of
+ * the render (`changeId`: the answer the hold is about), or the render could not be asked for from here.
+ */
+function firstFixOfKey(key: string): { projectId: string; changeId: string | null } | null {
+  const prefix = [FIRST_WATCH_BUDGET, FIRST_WATCH_REFUSED].find((p) => key.startsWith(p));
+  const [projectId, of] = prefix ? key.slice(prefix.length).split(':') : [];
+  return projectId ? { projectId, changeId: prefix === FIRST_WATCH_BUDGET ? (of ?? null) : null } : null;
+}
+
+/**
+ * Why nothing is asked any more for the render of story 1's fix, as a clause (null: it still is): the owner had the
+ * story rendered on its own page meanwhile. The question stayed open beside that render, asking for money for another.
+ * Only a render answers it: for as long as none was asked for since, the Director would set the same question again.
+ */
+function firstFixAnswered(m: Pick<MemberSnap, 'archived' | 'activeJobs' | 'lastRender'>, since: Date): string | null {
+  if (m.archived) return 'it is out of the episode';
+  if (m.activeJobs.includes('ANIMATION_RENDER')) return 'a render of it was started on its own page';
+  return m.lastRender && m.lastRender.at.getTime() > since.getTime() ? 'it was rendered again on its own page' : null;
+}
+
+/**
  * Stop 2, when the facts answered it since (null: they have not): story 1 moved on (firstMovedOn), so the render it
  * shows is not the one to watch any more. The Director clears it itself (DirectorCtx.clearAnsweredHold), and the stop
- * comes back on the new render. Never "Make the rest": only the owner's answer lets the others start.
+ * comes back on the new render. Never "Make the rest": only the owner's answer lets the others start. So are the holds
+ * that a "Fix this" there came to (KI-984, firstFixAnswered).
  */
-export function firstWatchAnswered(snap: Pick<EpisodeSnapshot, 'members' | 'escalations' | 'episode'>): { escalationId: string; heldAt: Date; why: string } | null {
+export function firstWatchAnswered(
+  snap: Pick<EpisodeSnapshot, 'members' | 'escalations' | 'episode'> & Partial<Pick<EpisodeSnapshot, 'resumes'>>,
+): { escalationId: string; heldAt: Date; why: string } | null {
   const { holdReason, heldAt } = snap.episode;
   if (!holdReason || !heldAt) return null;
   const escalation = snap.escalations.filter((e) => e.createdAt.getTime() === heldAt.getTime()).at(-1);
+  const fix = escalation ? firstFixOfKey(escalation.key) : null;
+  if (escalation && fix) {
+    const asked = snap.resumes?.find((r) => r.id === fix.changeId)?.createdAt ?? heldAt;
+    const story = snap.members.find((x) => x.projectId === fix.projectId);
+    const done = story ? firstFixAnswered(story, asked) : 'it is out of the episode';
+    const why = `nothing more is asked for the fix to story 1 (${done})`;
+    return done ? { escalationId: escalation.id, heldAt, why } : null;
+  }
   const of = escalation ? firstWatchOfKey(escalation.key) : null;
   if (!escalation || !of) return null;
   const m = snap.members.find((x) => x.projectId === of.projectId);
@@ -253,7 +286,8 @@ export function fixOutcome(
   const since = (at: Date | null | undefined) => !!at && at.getTime() > change.createdAt.getTime();
   if (since(x.renderedAt)) return x.renderFailed ? 'FAILED' : 'RENDERING';
   const wentOn = resumedFor(snap, firstWatchRefusedKey(x.projectId, x.storyboardId), 'CONTINUE');
-  const kept = resumedFor(snap, firstWatchBudgetKey(x.projectId, change.id), 'ACCEPT');
+  const budgetKey = firstWatchBudgetKey(x.projectId, change.id);
+  const kept = [budgetKey, episodeShortKey(budgetKey)].some((key) => resumedFor(snap, key, 'ACCEPT'));
   return since(wentOn?.createdAt) || kept ? 'REFUSED' : 'ASK';
 }
 

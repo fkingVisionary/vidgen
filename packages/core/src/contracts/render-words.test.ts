@@ -80,6 +80,27 @@ describe('which scenes a note is about (PAGES-4)', () => {
     ['From 3:06-3:10 nobody moves', ['18'], 'From 3:06 (SH018)-3:10 nobody moves'],
     ['Make scene 19, 2 seconds longer', ['19'], 'Make scene 19 (SH019), 2 seconds longer'],
     ['SH001 is fine', ['1'], 'SH001 is fine'],
+    // A number of people or things behind a scene's is not a scene: they lost it, and the render was told of others too.
+    ['In scene 18, 3 guards stand too close', ['18'], 'In scene 18 (SH018), 3 guards stand too close'],
+    ['Between scene 18 and 19 people walk past', ['18'], 'Between scene 18 (SH018) and 19 people walk past'],
+    ['In scene 1, 20 people should be seen', ['1'], 'In scene 1 (SH001), 20 people should be seen'],
+    ['Change scene 18 to 19 guards', ['18'], 'Change scene 18 (SH018) to 19 guards'],
+    ['In scenes 18 and 19, 1 guard is missing', ['18', '19'], 'In scenes 18 and 19 (SH018, SH019), 1 guard is missing'],
+    ['In scene 18, 19 guards and 20 dogs run', ['18'], 'In scene 18 (SH018), 19 guards and 20 dogs run'],
+    ['In scene 18, 19 and 20 guards run', ['18'], 'In scene 18 (SH018), 19 and 20 guards run'],
+    ['In scene 18, 1 is too many', ['18'], 'In scene 18 (SH018), 1 is too many'],
+    // … and a list of scenes still is one, however it is written.
+    ['Scene 1, 18 and 19 are too dark', ['1', '18', '19'], 'Scene 1, 18 and 19 (SH001, SH018, SH019) are too dark'],
+    ['Scene 1, 18, 19: wrong', ['1', '18', '19'], 'Scene 1, 18, 19 (SH001, SH018, SH019): wrong'],
+    ['The van is late in scene 18, 19. It is dark', ['18', '19'], 'The van is late in scene 18, 19 (SH018, SH019). It is dark'],
+    ['Scene 18 and 19 are too dark', ['18', '19'], 'Scene 18 and 19 (SH018, SH019) are too dark'],
+    ['The van is late in scene 18 & 19.', ['18', '19'], 'The van is late in scene 18 & 19 (SH018, SH019).'],
+    ['Scenes 18 and 19 guards face away', ['18', '19'], 'Scenes 18 and 19 (SH018, SH019) guards face away'],
+    ['Scenes 1, 18, and 19 feel slow', ['1', '18', '19'], 'Scenes 1, 18, and 19 (SH001, SH018, SH019) feel slow'],
+    ['Scenes 18, 19 need more light', ['18', '19'], 'Scenes 18, 19 (SH018, SH019) need more light'],
+    ['Scene 18: the van is late', ['18'], 'Scene 18 (SH018): the van is late'],
+    ['In scene 3:12 the lamp is off', ['18'], 'In scene 3:12 (SH018) the lamp is off'],
+    ['Scene 18-19: too dark', ['18', '19'], 'Scene 18-19 (SH018, SH019): too dark'],
   ])('%s', (note, named, words) => {
     expect(about(note)).toEqual(named);
     expect(aimWords(note, scenes).words).toBe(words);

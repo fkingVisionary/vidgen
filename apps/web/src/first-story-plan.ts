@@ -269,7 +269,7 @@ export const FIX_WORDS = {
   short: 'That is {short} more than this story has left: you are asked to allow it next, and nothing starts before you do.',
   blocked: 'The video cannot be made again now. {why}.',
   ask: 'Send it now?',
-  next: 'The story is animated again with your words, and the Judge checks it.',
+  next: 'The story is animated again with your words, and the Judge checks it. Once the new video is finished, it takes the place of this one.',
   every: 'Every scene is looked at again with your words. To point at one, write its time or its number: “at 3:12”, “scene 18”.',
   some: 'Your note is about {scenes}. The whole video is made again, so other scenes can change a little too.',
   unknown: 'This video has no {what}.',

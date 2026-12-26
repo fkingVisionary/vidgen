@@ -161,6 +161,9 @@ describe('the renders of the Animation page', () => {
     expect(unread).toContain('Trying it again would stop the same way.');
     expect(unread).not.toContain('“Retry”');
     expect(button(failed({ status: 'SUCCEEDED', assetId: 'a', error: null }))).toBeNull();
+    // Tried again: from the tap on the render waits to start (retryJob), and the page says neither of them any more.
+    const waiting = failed({ status: 'QUEUED', jobId: 'job-2', error: null }, true);
+    for (const said of ['The render failed', 'data-retry-job']) expect(waiting).not.toContain(said);
   });
 
   it('what was left out stands above what was drawn, by why, and says nothing where nothing is missing (KI-984)', () => {

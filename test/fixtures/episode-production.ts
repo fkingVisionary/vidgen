@@ -60,9 +60,14 @@ export async function narrated(db: Database, projectId: string, ms: number, prof
   const languageVersionId = await languageVersionOf(db, projectId);
   const number = (await db.voiceRun.count({ where: { projectId } })) + 1;
   const run = await db.voiceRun.create({ data: { projectId, languageVersionId, scriptId: script.id, profileId, number, kind: 'FULL', scope: { kind: 'FULL' }, strategy: 'RESTRAINED', settings: {} } });
-  const assembly = await db.voiceAssembly.create({ data: { runId: run.id, projectId, scriptId: script.id, profileId, version: number, status: 'APPROVED', entries: [], timeline: [], totalDurationMs: ms, complete: true, qa: {} } });
-  await db.project.update({ where: { id: projectId }, data: { status: 'VOICE_COMPLETE', statusChangedAt: new Date() } });
-  return assembly.id;
+  // All at once and with its VOICE approval, as the product writes it: an Autopilot that looks at the story between two
+  // of these writes, or finds no approval, holds it with "no-narration" (KI-984: 3 of 60 runs of the Director's test).
+  return db.$transaction(async (tx) => {
+    const assembly = await tx.voiceAssembly.create({ data: { runId: run.id, projectId, scriptId: script.id, profileId, version: number, status: 'APPROVED', entries: [], timeline: [], totalDurationMs: ms, complete: true, qa: {} } });
+    await tx.approval.create({ data: { projectId, gate: 'VOICE', decision: 'APPROVED', projectStatus: 'VOICE_REVIEW', voiceAssemblyId: assembly.id, decidedBy: 'judge' } });
+    await tx.project.update({ where: { id: projectId }, data: { status: 'VOICE_COMPLETE', statusChangedAt: new Date() } });
+    return assembly.id;
+  });
 }
 
 /**
