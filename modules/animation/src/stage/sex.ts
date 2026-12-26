@@ -1,4 +1,5 @@
 import type { CastCharacterSpec } from '@docengine/core';
+import { noteDrawn } from '../cast/asked.ts';
 import { plainCharacter } from './plan.ts';
 import { plainWords, type WordsOf } from './plain-words.ts';
 import type { MemberSex } from './rules.ts';
@@ -21,7 +22,9 @@ import type { CastPlanCharacter } from './types.ts';
  *   plainly show a woman (it reads as a man, or as nobody in particular), since a viewer reads a plain figure as a man;
  *   for a man, that it plainly shows a woman. Asked once for each drawing and sex: the answer is kept on the drawing's
  *   QA record (sexChecked) and never asked again. Not asked for a woman whose face the words hide (a mask, a balaclava,
- *   seen from behind): no drawing of her can plainly show a woman, and she would be drawn again in every render.
+ *   seen from behind): no drawing of her can plainly show a woman, and she would be drawn again in every render. Nor
+ *   of a drawing made with its owner's note (KI-980): where they asked "make her a man", the claim is true of it, and
+ *   would have it drawn back by the next render. Its own check asked whether it is the person described, told that note.
  * - Fixed: a drawing the claim holds for is marked, and drawn again in the same render from the plan's words (planSpec,
  *   which the library then keeps) told the claim; its poses go with it. Drawn again once: the new drawing is kept as
  *   checked (a redraw from words that say who the person is), so no person is drawn again render after render. Where no
@@ -85,7 +88,8 @@ export interface SexRow extends Words {
 /**
  * The reused people whose base drawing the re-check is asked about (key → the sex the plan makes them): each person the
  * plan reuses (a person it draws new is drawn from its own words) whose words say a man or a woman and whose drawing
- * was never checked for it, but a woman whose face the plan's or the library's words hide.
+ * was never checked for it, but a woman whose face the plan's or the library's words hide, and a drawing made with its
+ * owner's note.
  */
 export function sexClaims(plan: readonly CastPlanCharacter[], rows: readonly SexRow[]): Map<string, MemberSex> {
   const out = new Map<string, MemberSex>();
@@ -94,6 +98,7 @@ export function sexClaims(plan: readonly CastPlanCharacter[], rows: readonly Sex
     const want = c ? personSexOf(c) : null;
     if (!c?.reuse || !want || sexCheckedOf(row.qa) === want) continue;
     if (want === 'woman' && faceHidden(c, row)) continue;
+    if (noteDrawn(row.qa)) continue;
     out.set(row.key, want);
   }
   return out;

@@ -39,6 +39,7 @@ import {
   retryTold,
   visionPassed,
   visionReasons,
+  type QaKind,
   type QaVerdict,
   type RetryWords,
 } from './qa.ts';
@@ -613,6 +614,30 @@ describe('what QA 1.13 also answers (KI-980)', () => {
     expect(told.replace(/\nIts owner.*/, '')).toBe(qaPrompt(ask));
   });
 
+  it.each([
+    ['set', 'it is the place asked for (rightPlace), but never the STYLE ANCHOR\'s own place, '],
+    ['character', 'it is the one asked for and no entry of offBrief, '],
+    ['pose', 'no entry of offBrief, and no reason for sameCharacter to be false, '],
+  ] as const)('so is the check of a %s asked for again, and a complaint asks for no fault', (kind, counts) => {
+    const ask = { kind, description: 'as it was first described', period: null, anchored: true };
+    const told = qaPrompt({ ...ask, note: 'another one,\nplease ' });
+    expect(told).toContain('\nIts owner had it drawn again and said: "another one, please". Where that asks for ');
+    expect(told).toContain(`${counts}and a fault they complain of is still a fault; it changes no other check.`);
+    expect(told.replace(/\nIts owner.*/, '')).toBe(qaPrompt(ask));
+  });
+
+  it('the check of a pose is told what its person was made again for, and what was said of the pose itself', () => {
+    const ask = { kind: 'pose' as const, description: 'a judge; pose: pointing', period: null, anchored: true };
+    const told = qaPrompt({ ...ask, personNote: 'make her a man', note: 'without the wig' });
+    const [, person, pose] = told.split('\n');
+    expect(person).toMatch(/^Its owner had the person of the BASE DRAWING drawn again and said: "make her a man"\. /);
+    expect(person).toContain('no entry of offBrief');
+    // They look as the base drawing does: only what is said of the pose may part them from it.
+    expect(person).not.toContain('sameCharacter');
+    expect(pose).toMatch(/^Its owner had it drawn again and said: "without the wig"\. /);
+    expect(told.replace(/\nIts owner.*/g, '')).toBe(qaPrompt(ask));
+  });
+
   it('a prop fails only for plainly another kind of thing; not said is no fault, and no other kind is asked', () => {
     expect(visionPassed({ ...clean, rightThing: false }, 'prop')).toBe(false);
     expect(visionReasons({ ...clean, rightThing: false }, 'prop')).toEqual([WRONG_THING_REASON]);
@@ -704,6 +729,36 @@ describe('a retry is told how the picture is to be, not what came out wrong (KI-
   it('a thing its owner asked for again is never told to be what it was called before', () => {
     const { todo } = retryTold([WRONG_THING_REASON], 'prop', { thing: 'the crowbar', asked: true });
     expect(todo).toEqual(['draw the one thing described, changed as the fix says']);
+  });
+
+  const OFF = 'not the brief: a woman where their owner asked for a man';
+  const OTHER_PLACE =
+    "shows the style reference's own place (its room, buildings, furniture or layout) instead of the place described";
+  const ANOTHER = 'not the same person as the base drawing';
+  const SAME = 'draw the very same person as in the first reference image';
+  it.each<[QaKind, string, RetryWords, string]>([
+    ['character', OFF, { asked: true }, 'draw the person described, changed as the fix says'],
+    ['pose', OFF, { asked: true }, 'draw the person described, changed as the fix says'],
+    // A pose of a person made again: as their new drawing shows them, whatever their words still say.
+    ['pose', OFF, { changed: true }, SAME],
+    ['pose', OFF, { asked: true, changed: true }, `${SAME}, changed as the fix says`],
+    ['pose', ANOTHER, { changed: true }, `${SAME}: the same face, hair and facial hair, the same clothes`],
+    [
+      'pose',
+      ANOTHER,
+      { asked: true },
+      `${SAME}: the same face, hair and facial hair (grey hair in a bun), the same clothes, ` +
+        'changed only as the fix says',
+    ],
+    [
+      'set',
+      OTHER_PLACE,
+      { asked: true },
+      'draw the place described and no other, changed as the fix says, with its own architecture, furniture and layout',
+    ],
+  ])('nor is a %s: "%s", %o', (kind, reason, said, todo) => {
+    const was = { person: 'a stern woman in her fifties', costume: 'a black robe', features: 'grey hair in a bun' };
+    expect(retryTold([reason], kind, { ...was, ...said })).toEqual({ todo: [todo], rejected: [] });
   });
 
   it('a fault nothing better can be said for is told in its own words, after what to draw; each thing once, six at most', () => {

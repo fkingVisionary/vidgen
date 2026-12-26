@@ -160,7 +160,9 @@ export interface CastPlan {
    * without though the place has them, because the story casts its own; own: the story's props that are those
    * vehicles (by key): there they are the place's own, and the choreographer is told to stage them. after (KI-836,
    * state.ts): the set is the place of set `of` as the story left it, painted from that set's picture with `change`.
-   * view (KI-978): the place is asked for as one wide view; nothing sets it yet.
+   * view (KI-978): the place is asked for as one wide view. The check of a new story's plan sets it (KI-981,
+   * checkCastPlan): for a map, a place whose words have a vehicle in it, and one where a shot shows one. Absent: any
+   * other place, and every place of a story from before the tags. A plan held to the story's cast keeps it (keep.ts).
    */
   sets: { key: string; name: string; description: string; reuse: boolean; shots: string[]; without?: string[]; own?: string[]; after?: { of: string; change: string }; view?: 'WIDE' }[];
   notes: string[];

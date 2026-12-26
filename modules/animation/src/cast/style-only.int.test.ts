@@ -320,6 +320,91 @@ describe("Say What?: a new story's drawings are asked for in better words, and n
     expect(triedOf(kept.item.qa)).toMatchObject({ note, drawn: true });
   });
 
+  it('a place its owner asks to be another is that place to its check, and no retry takes it back', async () => {
+    const { ai, requests, cast } = await library([{ resemblesPresenter: false, rightPlace: true }]);
+    const square = { key: `square-${TAG}`, name: 'The square', description: 'a town square with a stone fountain' };
+    const { item } = await cast.ensureSet(square);
+    const note = 'it should be a harbour with fishing boats';
+    const ask = () => askRedraw(db, SAY_WHAT_CHANNEL.slug, { kind: 'set', id: item.id, note }, 'the owner');
+
+    // The painter draws the harbour; a check that goes by what it is told takes it for the place asked for.
+    await ask();
+    ai.verdicts = [(user) => ({ resemblesPresenter: false, rightPlace: user.includes('harbour') })];
+    const made = await cast.ensureSet(square, { force: true, notes: [] });
+    expect(made).toMatchObject({ created: true, item: { id: item.id, status: 'APPROVED', seed: requests[1]!.seed } });
+    expect(requests).toHaveLength(2);
+    expect(requests[1]!.prompt).toBe(`${requests[0]!.prompt}. Fix: ${note}`);
+    expect(ai.seen[0]!.user).not.toContain('Its owner');
+    expect(ai.seen[1]!.user).toContain(`Its owner had it drawn again and said: "${note}".`);
+    expect(triedOf(made.item.qa)).toMatchObject({ note, drawn: true });
+
+    // One that shows the anchor's own place fails all the same: the drawing they have stays.
+    await ask();
+    ai.verdicts = [{ resemblesPresenter: false, rightPlace: false }];
+    const kept = await cast.ensureSet(square, { force: true, notes: [] });
+    expect(kept).toMatchObject({ created: false, item: { status: 'APPROVED', seed: made.item.seed } });
+    expect(requests).toHaveLength(5);
+    const TOLD = 'draw the place described and no other, changed as the fix says, with its own architecture, furniture';
+    for (const r of requests.slice(3)) expect(r.prompt).toBe(`${requests[1]!.prompt}. This time: ${TOLD} and layout`);
+  });
+
+  it('a person their owner asks to be another is that person to their check, and to their poses’', async () => {
+    const { ai, requests, cast } = await library([FINE], true);
+    const judge = {
+      key: `judge-${TAG}`,
+      name: 'The judge',
+      description: 'a stern woman in her fifties',
+      role: 'judge',
+      basis: 'GENERIC' as const,
+      costume: 'a plain black robe',
+      features: 'grey hair in a bun',
+    };
+    const { item } = await cast.ensureCharacter(judge);
+    await cast.ensurePose(item.id, 'point');
+    expect(ai.seen.every((s) => !s.user.includes('Its owner'))).toBe(true);
+    const note = 'make her a man';
+    const ask = () => askRedraw(db, SAY_WHAT_CHANNEL.slug, { kind: 'character', id: item.id, note }, 'the owner');
+    /** The painter draws a man: to a check that goes by what it is told he is in the note, or off the brief. */
+    const aMan = (user: string) => ({
+      ...FINE,
+      offBrief: user.includes(note) ? [] : ['a man where the brief says a woman'],
+    });
+
+    await ask();
+    ai.verdicts = [aMan];
+    const made = await cast.ensureCharacter(judge, { force: true, notes: [] });
+    expect(made).toMatchObject({ created: true, item: { id: item.id, status: 'APPROVED', seed: requests[2]!.seed } });
+    expect(requests).toHaveLength(3);
+    expect(ai.seen.at(-1)!.user).toContain(`Its owner had it drawn again and said: "${note}".`);
+    expect(triedOf(made.item.qa)).toMatchObject({ note, drawn: true });
+
+    // His poses are drawn from the new drawing, and their check is told why he is not the woman of the words.
+    const pose = await cast.ensurePose(item.id, 'point');
+    expect(pose.item.status).toBe('APPROVED');
+    expect(requests).toHaveLength(4);
+    expect(ai.seen.at(-1)!.user).toContain(
+      `Its owner had the person of the BASE DRAWING drawn again and said: "${note}".`,
+    );
+    // So is a check made later, of a pose whose own gave no answer.
+    ai.verdicts = [new ProviderError('fake-vision', 'HTTP 503: busy', true, { status: 503 })];
+    expect((await cast.ensurePose(item.id, 'nod', { description: 'nodding' })).item.status).toBe('DRAFT');
+    ai.verdicts = [aMan];
+    expect((await cast.ensurePose(item.id, 'nod', { description: 'nodding' })).item.status).toBe('APPROVED');
+    expect(requests).toHaveLength(5);
+
+    // One that comes out as the woman again is refused, and no retry tells the painter to draw her.
+    await ask();
+    ai.verdicts = [{ ...FINE, offBrief: ['a woman where their owner asked for a man'] }];
+    const kept = await cast.ensureCharacter(judge, { force: true, notes: [] });
+    expect(kept).toMatchObject({ created: false, item: { status: 'APPROVED', seed: made.item.seed } });
+    expect(requests).toHaveLength(8);
+    for (const r of requests.slice(6)) {
+      expect(r.prompt).toBe(
+        `${requests[5]!.prompt}. This time: draw the person described, changed as the fix says`,
+      );
+    }
+  });
+
   it('once its owner has had it, a redraw nobody asked for that comes out as another thing leaves it', async () => {
     const { ai, requests, cast } = await library([FINE]);
     const car = { key: `police-car-${TAG}`, name: 'Police car', description: 'a white police car' };

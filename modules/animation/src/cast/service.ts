@@ -50,7 +50,7 @@ import {
 } from './prompts.ts';
 import { objectOnly, placesIt } from './object-only.ts';
 import { largeKindIn, looksAlone, nounPhrase, ownFaceOf, type OwnFace } from './own-face.ts';
-import { askedOf, ownersNote, redrawSettled, requestCarried, triedOf } from './asked.ts';
+import { askedOf, noteDrawn, ownersNote, redrawSettled, requestCarried, triedOf } from './asked.ts';
 import { samePlaceChecks } from './same-place.ts';
 import {
   DEFECT_PREFIX,
@@ -754,8 +754,9 @@ export class CastLibrary {
       description: string;
       /** A prop with a face or legs of its own. */
       ownFace?: OwnFace | null | undefined;
-      /** A pose: its character's base drawing. */
+      /** A pose: its character's base drawing, and the owner's note that was made with (KI-980). */
       identity?: () => Promise<Uint8Array>;
+      personNote?: string | null;
       /** A place painted from its picture before a change (KI-836): that picture. */
       samePlace?: () => Promise<Uint8Array>;
       /** A person: whether anything is allowed beyond a full round (furtherAttempt). */
@@ -792,7 +793,8 @@ export class CastLibrary {
       const sprite = kind === 'set' ? null : (await keyoutWhite(original)).png;
       const anchor = kind === 'set' ? setAnchor(anchors) : kind === 'prop' ? anchors.set : spriteAnchor(anchors);
       const identity = o.identity ? { identity: await o.identity() } : {};
-      const told = { description: o.description, ownFace: o.ownFace, note: ownersNote(row.qa) };
+      const { description, ownFace, personNote } = o;
+      const told = { description, ownFace, personNote, note: ownersNote(row.qa) };
       const v = await this.vision({ kind, ...told, anchor, ...identity }, original, sprite);
       if (v === 'unchecked') return { had: { item: row, created: false } };
       if (v instanceof ProviderError) return { had: { item: row, created: false, noAnswer: v } };
@@ -916,7 +918,9 @@ export class CastLibrary {
         seedParts: ['character', spec.key, guide.guideId],
         description,
         notes,
-        words: styleOnly ? personWords(spec, own, promptStyleOf(guide, !!anchor)) : undefined,
+        words: styleOnly
+          ? { ...personWords(spec, own, promptStyleOf(guide, !!anchor)), asked: !!ownersNote(existing?.qa) }
+          : undefined,
         model: imageModelOf(guide),
         ...(withoutReference ? { further: { withoutReference, shots: opts.shots } } : {}),
         ...roundOf(paint),
@@ -1005,6 +1009,7 @@ export class CastLibrary {
     const styleOnly = anchorIsStyleOnly(visualPolicy(guide.content.profile));
     const further = styleOnly ? async (attempts: readonly CastQaAttempt[]) => !!spriteAnchor(await this.anchors(guide)) && furtherAttempt(attempts, { kind: 'pose' }) !== null : undefined;
     const usable = character.status !== 'RETIRED' && character.status !== 'REJECTED';
+    const personNote = noteDrawn(character.qa);
     const owed =
       existing && usable
         ? await this.checkOwed(existing, {
@@ -1015,6 +1020,7 @@ export class CastLibrary {
             originalId: existing.originalAssetId,
             description: poseBrief(character, description, styleOnly, own),
             identity: () => this.outlast(() => providers.storage.get(character.baseOriginalAsset.storageKey)),
+            personNote,
             further,
             save: (data) => db.castPose.update({ where: { id: existing.id }, data }),
           })
@@ -1051,9 +1057,16 @@ export class CastLibrary {
         anchorIds: anchors,
         seedParts: ['pose', character.key, key, character.id, guide.guideId],
         identity: base,
+        personNote,
         description: poseBrief(character, description, styleOnly, own),
         notes,
-        words: styleOnly ? personWords(character, own, promptStyleOf(guide, !!anchor), description) : undefined,
+        words: styleOnly
+          ? {
+              ...personWords(character, own, promptStyleOf(guide, !!anchor), description),
+              asked: !!ownersNote(existing?.qa),
+              changed: personNote !== null,
+            }
+          : undefined,
         model: imageModelOf(guide),
         ...(withoutReference ? { further: { withoutReference } } : {}),
         ...roundOf(paint),
@@ -1246,7 +1259,25 @@ export class CastLibrary {
     const painted = await this.forModel(
       forModelOnly ? existing : null,
       (id, qa) => db.castSet.update({ where: { id }, data: { qa }, include: { imageAsset: { select: { storageKey: true } } } }),
-      () => this.generate({ kind: 'set', item: `set:${spec.key}`, over: existing, prompt: p, size: CAST_SET_PAINT_SIZE, references: reference ? [reference] : [], anchor, anchorIds: anchors, seedParts: ['set', spec.key, guide.guideId], description: spec.description, notes, words: styleOnly ? {} : undefined, model: imageModelOf(guide), ...(before ? { samePlace: before.bytes } : {}), ...(resumable ? { draftOnBudget: true } : {}), ...roundOf(owed?.paint ?? true) }),
+      () =>
+        this.generate({
+          kind: 'set',
+          item: `set:${spec.key}`,
+          over: existing,
+          prompt: p,
+          size: CAST_SET_PAINT_SIZE,
+          references: reference ? [reference] : [],
+          anchor,
+          anchorIds: anchors,
+          seedParts: ['set', spec.key, guide.guideId],
+          description: spec.description,
+          notes,
+          words: styleOnly ? { asked: !!ownersNote(existing?.qa) } : undefined,
+          model: imageModelOf(guide),
+          ...(before ? { samePlace: before.bytes } : {}),
+          ...(resumable ? { draftOnBudget: true } : {}),
+          ...roundOf(owed?.paint ?? true),
+        }),
       onPaper.length ? 'paperRedraw' : 'modelRedraw',
     );
     if ('kept' in painted) return painted.qa ? { item: await this.stays('set', painted.kept), created: false, qa: painted.qa } : { item: painted.kept, created: false };
@@ -1757,6 +1788,8 @@ export class CastLibrary {
     words?: RetryWords | undefined;
     /** A pose: the character's approved base drawing, which the QA compares it with. */
     identity?: Uint8Array;
+    /** A pose: the owner's note that base drawing was made with, which the QA is told too (KI-980). */
+    personNote?: string | null;
     /** The image model to draw with (the guide's profile; null: the provider's default). */
     model?: string | null;
     /** The attempts an earlier run already made (resumeSet): this one goes on from their count, never from the start. */
@@ -1925,10 +1958,23 @@ export class CastLibrary {
   /**
    * The vision check of one attempt: 'unchecked' when none can be made (a MOCK AI, over the ceiling, a call refused for
    * good), a ProviderError when it was asked for and gave no usable answer (checkAnswer, KI-969). `note`: what the owner
-   * of the drawing it is painted over says of it. The check of a prop is told it, where it asks for the right thing
-   * (KI-980).
+   * of the drawing it is painted over says of it, and `personNote` of a pose's person. The check is told both where it
+   * asks for the right thing, place or person: where the anchors are style only (KI-980).
    */
-  private async vision(a: { kind: QaKind; description: string; ownFace?: OwnFace | null | undefined; note?: string | null; anchor: LoadedAnchor | null; identity?: Uint8Array; ledger?: Record<string, unknown> }, original: Uint8Array, sprite: Uint8Array | null): Promise<QaVerdict | 'unchecked' | ProviderError> {
+  private async vision(
+    a: {
+      kind: QaKind;
+      description: string;
+      ownFace?: OwnFace | null | undefined;
+      note?: string | null;
+      personNote?: string | null | undefined;
+      anchor: LoadedAnchor | null;
+      identity?: Uint8Array;
+      ledger?: Record<string, unknown>;
+    },
+    original: Uint8Array,
+    sprite: Uint8Array | null,
+  ): Promise<QaVerdict | 'unchecked' | ProviderError> {
     const { providers } = this.deps;
     if (providers.ai.info.mock) return 'unchecked';
     const guide = await this.guide();
@@ -1937,8 +1983,21 @@ export class CastLibrary {
     const figure = !!sprite && checksFigures(guide.content, a.kind);
     const closeUp = figure ? await faceCloseUp(sprite) : null;
     const body = figure ? await bodyCloseUp(sprite) : null;
-    const note = a.kind === 'prop' && anchorIsStyleOnly(visualPolicy(guide.content.profile)) ? a.note : null;
-    const content = qaPrompt({ kind: a.kind, description: a.description, period: this.deps.period ?? null, anchored: !!a.anchor, ownFace: a.ownFace ?? null, ...(note ? { note } : {}), ...(closeUp ? { closeUp: true } : {}), ...(body ? { bodyCloseUp: true } : {}) });
+    const told = anchorIsStyleOnly(visualPolicy(guide.content.profile));
+    const notes = {
+      ...(told && a.note ? { note: a.note } : {}),
+      ...(told && a.personNote ? { personNote: a.personNote } : {}),
+    };
+    const content = qaPrompt({
+      kind: a.kind,
+      description: a.description,
+      period: this.deps.period ?? null,
+      anchored: !!a.anchor,
+      ownFace: a.ownFace ?? null,
+      ...notes,
+      ...(closeUp ? { closeUp: true } : {}),
+      ...(body ? { bodyCloseUp: true } : {}),
+    });
     const images = [
       ...(a.anchor ? [{ mimeType: 'image/png' as const, data: await forVision(a.anchor.bytes), label: 'STYLE ANCHOR' }] : []),
       ...(a.identity ? [{ mimeType: 'image/png' as const, data: await forVision(a.identity), label: 'BASE DRAWING' }] : []),

@@ -20,6 +20,7 @@ import {
   type AnimationRenderReport,
   type CastPlanReport,
   type ChannelSfx,
+  type ChannelStyleGuideContent,
   type CastQaReport,
   type CastReviewReport,
   type LookReviewReport,
@@ -42,7 +43,15 @@ import { RECHECK_VERSION, checksFigures, faultClass, forVision } from '../cast/q
 import { CastBudgetError, CastLibrary, CastPresenterError, CastRejectedError, CastUnpricedError, keptAsOther, markedDefects, qaCallTokens, qaUsd, rejectionReasons, unjudgedWithoutReference, type Ensured, type RecheckResult } from '../cast/service.ts';
 import { musicLevelsOf, planMusicCues } from '../music/cues.ts';
 import { AUDIO_EXT, narrationArgs, runFfmpeg } from './audio.ts';
-import { anchorIsStyleOnly, cartoonWithoutGuide, stagesCharts, stagesMaps, stagingRules, visualPolicy } from '../visual-policy.ts';
+import {
+  anchorIsStyleOnly,
+  cartoonWithoutGuide,
+  stagesCharts,
+  stagesMaps,
+  stagingRules,
+  visualPolicy,
+  withArticle,
+} from '../visual-policy.ts';
 import { eligibleTracks } from '../music/library.ts';
 import { tracksHeardBefore } from './render-history.ts';
 import { INFORMATION_CHECKS, effectCues, flairReport, sfxChecks, type SfxReport } from '../sfx/checks.ts';
@@ -132,7 +141,7 @@ import { drawnFill } from './drawn-fill.ts';
 import { thingsAbout } from './framed.ts';
 import { KIND_LEFT_OUT_NOTE, KIND_STAND_IN_NOTE, kindsCheck, storyThings } from './kinds.ts';
 import { CHOREOGRAPHY_PROMPT_VERSION, STAGING_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt, toldAsNew, type RestageWhy } from './prompts.ts';
-import { askedAmong, askedNow, type AskedDrawing } from '../cast/asked.ts';
+import { askedAmong, askedNow, noteDrawn, ownersNote, type AskedDrawing } from '../cast/asked.ts';
 import { KEEP_VERSION, asReused, drawingStands, itemsShown, keptFits, loadKeptCast, saveKeptCast, stagedKeys, stagedSubjects, storyCastBrief, storyCastOfPlan, storyCastOfRender, withStoryCast, type KeptCast, type StoryCast } from './keep.ts';
 import { KEEP_STAGING_DEFAULT, KEPT_OLDER, KEPT_SHORT, KEPT_UNREADABLE, KeptTake, STAGE_KEEP_VERSION, artSetKey, emptyTake, flaggedWhy, keptBackOf, keptFirstOf, keptLine, keptOutput, keptSafe, keptWriteStop, lostKept, namedRenderOf, netFailureThrown, readKeptStaging, readKeptStagingOfRender, reasonCounts, saveKeptStaging, sentBack, settledByRound, settledFirst, settledOf, shortOf, keptShownOf, stagingTold, staleWhy, takeKept, takeOfNothing, usesOf, type KeepStagingMode, type KeptDirectorRead, type KeptShot, type KeptStaging, type StagingBasis } from './keep-staging.ts';
 import { againFixes, brokenMore, castHelpOf, mapsKeptNote, mendable, placesGone, popFreeSchema, rulesBroken, stagingChecks, stagingFaults, stagedNow, stagingFixes, stagingProblems, surfacesFor, unknownCastOf, withCastFixes, withEarlierNotes, withEmptyPops, type StagingProblem } from './staging.ts';
@@ -2540,7 +2549,7 @@ class RenderRun {
       });
     });
     if (saved.note) await ctx.progress(saved.note, { step: 'direct' });
-    const ctxPlan = { shots: inputs.shots, subjects: inputs.subjects, cast, visual: visualPolicy(inputs.guide.content.profile), people: !!stagingRules(inputs.guide.content.profile)?.people, staged: this.stagedCast };
+    const ctxPlan = castPlanContext(inputs, cast);
     let plan = saved.output ? checkCastPlan(saved.output, ctxPlan) : derivedCastPlan({ ...ctxPlan, period });
     if (saved.note) plan.notes.unshift(saved.note);
     // The answer held to the story's cast (KEEP-1): the same people for the same subjects, the same places for the same shots.
@@ -4080,7 +4089,8 @@ class RenderRun {
       for (const p of props) {
         const spec = cast.specs.get(`prop:${p.key}`) ?? (await this.specFromRow(lib, 'prop', p.key));
         const s = spec?.kind === 'prop' ? spec.spec : null;
-        named.push({ key: p.key, name: s?.name ?? p.key, description: s?.description ?? '', drawnAs: s ? drawnAsOf(s.name, s.description) : null, ...(faces(p.path) ? { flies: true } : {}) });
+        const asked = noteDrawn(await this.propRecord(lib, p.key));
+        named.push({ ...propReviewed(p.key, s, asked), ...(faces(p.path) ? { flies: true } : {}) });
       }
       // The drawings the review sees (their storage keys): what it says of one holds for that drawing only.
       const seenAs = new Map(props.map((p) => [p.path, cast.files.get(p.path)]));
@@ -4279,7 +4289,10 @@ class RenderRun {
       if (!spec) return null;
       // A large prop on the cut-out cartoon without a guide is also told what it is (PILOT-FIX-5a): its picture is painted
       // from its description alone, which may name only a make or a model (a "Bell 206 JetRanger" came out a car).
-      const told = spec.kind === 'prop' && cartoonWithoutGuide(visualPolicy(this.guideContent!.profile)) ? largePropNote(spec.spec.name, spec.spec.description) : null;
+      const large = spec.kind === 'prop' && cartoonWithoutGuide(visualPolicy(this.guideContent!.profile));
+      // The library tells every redraw what its owner said of it (KI-966): none of our words beside theirs (KI-980).
+      const theirs = large ? ownersNote(await this.propRecord(lib, key)) : null;
+      const told = large ? largePropNote(spec.spec.name, spec.spec.description, theirs) : null;
       // A place as the story left it is painted from its picture before the change (KI-836), as it was made.
       const afterOf = this.after?.after.get(key);
       const painted = kind === 'set' ? [...(this.after?.after ?? [])].filter(([, { of }]) => of === key) : [];
@@ -4331,6 +4344,12 @@ class RenderRun {
     } finally {
       this.pictureAsks = before;
     }
+  }
+
+  /** A prop's own record in the library, where what its owner said of it is (KI-966). */
+  private async propRecord(lib: CastLibrary, key: string): Promise<unknown> {
+    const where = { channelId_key: { channelId: lib.channelId, key } };
+    return (await this.ctx.db.castProp.findUnique({ where, select: { qa: true } }))?.qa ?? null;
   }
 
   private async specFromRow(lib: CastLibrary, kind: SheetItem['kind'], key: string): Promise<CastNeed | null> {
@@ -5010,6 +5029,24 @@ interface SavedSteps {
   step<V>(step: string, schema: z.ZodType<V>, compute: () => Promise<V>): Promise<V>;
 }
 
+/**
+ * What the art director's answer is checked against, and the plan code derives is made from: the story's shots, their
+ * people and its words, against the library's drawings (`cast`). The words are the narration (KI-981): a thing of a
+ * shot's own list that only the narrator names is added to a new story's plan (thingsShown). The rule was there and
+ * nobody gave it the words: such a thing was never added, and its shot is staged without what the viewer hears of.
+ */
+export const castPlanContext = (
+  inputs: Pick<RenderInputs, 'shots' | 'subjects' | 'words'> & {
+    guide: { content: Pick<ChannelStyleGuideContent, 'profile'> };
+  },
+  cast: CastIndex,
+): Parameters<typeof checkCastPlan>[1] => {
+  const { shots, subjects, words, guide } = inputs;
+  const rules = stagingRules(guide.content.profile);
+  const visual = visualPolicy(guide.content.profile);
+  return { shots, subjects, words, cast, visual, people: !!rules?.people, staged: rules !== null };
+};
+
 /** What a re-staging round does with one of its runs: reads its saved answer, asks it, or leaves it unasked. */
 export type RunAsk = 'saved' | 'ask' | 'later' | 'held';
 
@@ -5289,6 +5326,26 @@ function scenesShowing(scenes: readonly { id: string; template: string; params: 
       return parsed.success && spritesOf(parsed.data).some((path) => set.has(path));
     })
     .map((x) => x.id);
+}
+
+/**
+ * A prop as the cast review is told of it on its PROPS SHEET: the thing its name says. One drawn again with its owner's
+ * note (`asked`, noteDrawn) is the thing they asked for (KI-980): by its name alone, the sledgehammer they asked for in
+ * place of a crowbar is a thing drawn wrong, and the review, later in the same render, would have it drawn back.
+ */
+export function propReviewed(
+  key: string,
+  spec: { name: string; description: string } | null,
+  asked: string | null,
+): ReviewProp {
+  const { name, description } = spec ?? { name: key, description: '' };
+  const drawnAs = spec ? drawnAsOf(name, description) : null;
+  if (!asked) return { key, name, description, drawnAs };
+  const as = drawnAs ? ` (${withArticle(drawnAs)})` : '';
+  const was = `${name}${as}${description ? `: ${description.slice(0, 140)}` : ''}`;
+  const note = asked.trim().replace(/\s+/g, ' ');
+  const said = `Drawn again for its owner, who said "${note}": where that asks for another thing, it is that thing`;
+  return { key, name: `${was}. ${said}`, description: '', drawnAs: null };
 }
 
 /** A painted item's QA as the render report shows it: its reasons once each (the first `max`), and whether an attempt was painted without the style reference. */

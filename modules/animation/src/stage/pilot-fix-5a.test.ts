@@ -77,6 +77,9 @@ describe('a vehicle or another large object is known by its name and sized again
     expect(largePropNote('The abandoned Bell 206 JetRanger', 'a single the abandoned Bell 206 JetRanger')).toBe('the object is "The abandoned Bell 206 JetRanger", a helicopter');
     expect(largePropNote('Removal lorry', 'a big white removal lorry')).toBe('the object is "Removal lorry"');
     expect(largePropNote('Tulip bulb', 'a single brown tulip bulb')).toBeNull();
+    // KI-980: one with its owner's note on it is told their words alone ("make it a van" and "a helicopter" was both).
+    expect(largePropNote('The abandoned Bell 206 JetRanger', 'a wreck', 'make it a van')).toBeNull();
+    expect(largePropNote('Removal lorry', 'a big white removal lorry', null)).toBe('the object is "Removal lorry"');
   });
 
   it("its height is its kind's against a person, under its own cap above the hand-held one", () => {
