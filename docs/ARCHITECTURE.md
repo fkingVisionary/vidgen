@@ -6557,6 +6557,71 @@ finds no one holding a large thing; `propsFolded` and `openingsFolded`
   `modules/voice/src/runs.ts`, `runNames` in `service.ts`
   (`NarrationKeptBy`: a storyboard, or the presenter's parts).
 
+### Fixes from the audit of 2026-12-25, wave 2 (SW-196 to SW-201)
+
+- The button after a failed check (KI-974, SW-196): `storyFix` in
+  `apps/web/src/story-fix.ts` and `scriptFix` in `script-fix.ts` choose
+  the first button from what stopped the step; `wholeBrief` puts the
+  failed checks and the owner's last request into one note. `savedReport`
+  and `editorialActions` in `apps/api/src/script-views.ts` say what the
+  page may offer. `CheckFinding` in `packages/core/src/script-checks.ts`
+  keeps the section with each fault, so that only those sections are
+  written again. `STEP_PRICES_USD` and `stepAsk` in
+  `packages/core/src/step-prices.ts` hold the usual cost of a paid step
+  and its question. `refuseStoryPreviewRender` in
+  `packages/pipeline/src/project-service.ts` refuses a render of a part of
+  an episode's story, and `STORY_PREVIEW_WORDS` says why; `refuseBehind`
+  there refuses a paid fix asked for from a page that shows an older
+  version (`expectedNewest`).
+- Recording a story (KI-975, SW-197): `storyStep` and `frameStep` in
+  `apps/web/src/next-step.ts` are the steps of a story and of the
+  presenter's lines; `storyOnEpisode` reads what the episode's page says
+  of the story, so that a wait is the same on both. `recordCard` in
+  `voice-plan.ts` makes the card with the price. `approveWaits` in
+  `modules/voice/src/views.ts` counts the takes still to approve, and
+  `approveStops` in `voice-plan.ts` lists what the approval waits for.
+  `levelMoves` and `channelAutonomy` in `apps/api/src/channel-autonomy.ts`
+  count what a higher level would start, and `autonomyAsk` in
+  `ask-plan.ts` asks it.
+- Whose turn it is (KI-976, SW-198): `episodeWaitsOf` and
+  `episodeNeedCard` in `packages/core/src/attention.ts` make the cards of
+  an open episode from its progress view; `BoardCache` in
+  `apps/api/src/board-cache.ts` reads the open episodes once for Home, the
+  badge and Operations and shares the answer for 3 seconds.
+  `episodeAlerts` in `studio-operations.ts` does the same for Operations.
+  `storyOwnerStepOf` and `startedWords` in
+  `packages/core/src/episode-progress.ts` give the step and the time it
+  began; `JOB_STARTED_AGAIN` in `episode-views.ts` finds a job that had
+  worked before its present start.
+- The storyboard and its stage (KI-977, SW-199): `STAGE` and `sentPrompt`
+  in `modules/storyboard/src/prompts.ts` close every planning call of a
+  channel with people in every shot (`STORYBOARD_PEOPLE_VERSION`).
+  `writtenDevice` and `drawable` in `rules.ts` find planned writing.
+  `nearestPoint` in `spine.ts` corrects a cut point by at most four words.
+  `repairPartition`, `repairFindings`, `keepFromBefore` and `applyRepair`
+  in `normalize.ts` choose what a repair is asked for and what it may not
+  lose; `takesAway` and `movesElsewhere` in `taken-away.ts` read what the
+  owner's words ask to be gone. `shownBetween` in `anachronism.ts` finds a
+  must-show in the neighbouring shots. `LISTED_DIGEST_MAX_CHARS` in
+  `modules/judge/src/artifacts.ts` is the room the Judge has for every
+  shot.
+- The people of a story (KI-978, SW-200): `namesSeveral` and `castHead` in
+  `packages/core/src/contracts/cast.ts` read who is a group; `castAs`,
+  `drawnAs` and `splitGroup` in `modules/animation/src/stage/rules.ts`
+  cast them. `plainWords` in `plain-words.ts` takes writing out of a
+  description and keeps the rest. `trimmedCast`, `unplayedOf` and
+  `planTold` in `direction.ts` hold the limit and tell what became of each
+  person; `askForStagedPoses` and `posesTold` in `plan.ts` do so for
+  poses. `stagedPoseNeeds` in `estimate.ts` counts them in the price.
+- The presenter's lines (KI-979, SW-201): `FRAME_CHECKS` in
+  `modules/script/src/episode.ts` lists the checks, with `OPENING_CHECK`
+  for the opening and `checkEcho` for a link that repeats a story;
+  `FRAME_CHECKS_PRECHECKED` in `modules/judge/src/verdict.ts` ties them to
+  the Judge's questions. `onceMoreWhenCutOff` asks once more for an answer
+  cut off at its length. `acceptedLength`, `coveredBy` and
+  `alreadyAccepted` in `modules/judge/src/episodes/runtime.ts` carry one
+  "go on" to the later length checks.
+
 ## 20. Decisions
 
 | # | Decision | Why | Alternative |

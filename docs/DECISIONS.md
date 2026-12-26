@@ -1020,7 +1020,7 @@ technical lead's (INTRO-1), below.
   calendar dates or an era, read from each story's approved script; the
   draft is sent back once, in the frame's one repair, with the reason. The
   fact checker reports an intro spoiler as a CRITICAL `SPOILER`, and the
-  Judge judges a title-flash frame on `episode-script.2-title-flash` (no
+  Judge judges a title-flash frame on `episode-script.4-title-flash` (no
   cold-open tease; the intro, weight 3, fails any story's specific). A
   second check holds the cold open to the title, exactly.
 - **Chapters and estimates**: the package's first chapter is "Intro" at
@@ -7120,6 +7120,113 @@ Date: 2026-12-25. Status: LIVE at `17869c0` since 2026-12-25 22:33 UTC (KI-973).
 -  **Considered and not done.** A model's check of every reading (a new paid step). Stopping approval on every guess
   (too many stops). Recording again by itself when a name is saved (it spends without a yes).
 -  **Its money.** None by itself; a part recorded again costs a cent or two, and the page says so before the tap.
+
+## SW-196: After a failed check the first button asks for new answers and is told what failed; after any other failure Retry stays first (KI-974)
+
+Date: 2026-12-26. Status: in code, not yet deployed (KI-974). Reversible: the code, while no script job runs (the prompt version of a story's script goes back too); no migration.
+
+-  **Why.** Retry reads the saved answers again. That is right when a service was down or the money ran out, and
+  useless when the answers themselves were refused.
+-  **Only what failed is written again.** Sections with a fault go back with their reasons; the others stay, and a
+  warning is left alone. The question before the tap names the sections and the usual cost.
+-  **The presenter's lines are changed by section with a brief,** not by hand, and the title line is not rewritten on
+  its own: the title is spoken word for word.
+-  **A paid fix names the version it is for.** A page sends the newest version it shows, and the server refuses when a
+  newer one is there; the studio's own steps do not send one.
+-  **An episode's story plans its storyboard on its approved narration only.** A preview storyboard or a render of one
+  is refused by the server.
+-  **Considered and not done.** Clearing the saved answers when a check fails: finished paid work would be bought
+  twice. A repair that starts by itself: it costs money, so its owner taps. One button that rejects and writes all of
+  the presenter's lines again: it throws away the good ones. A tick that accepts a finding about the episode's title:
+  that is its owner's to decide, and the page says so before money is spent. A second price list in the web app.
+-  **Its money.** No budget, cap or paid check changed. Every new paid button says its usual cost and asks once.
+
+## SW-197: A story is recorded whole, from one button that says its price, and only when its episode is ready for it (KI-975)
+
+Date: 2026-12-26. Status: in code, not yet deployed (KI-975). Reversible: the code; no migration.
+
+-  **One way.** A part of an episode is never led to an audition, a preview storyboard or a render of a part. The
+  presenter's lines are read, recorded, heard and approved, and then lead back to the episode.
+-  **A wait is said, not hidden.** Until the running order and the running time check are done, the story's card says
+  what it waits for, in the words of the episode's page, and offers nothing to pay for. The episode may still shorten
+  the script, and a recording made before that would be paid for again. The tabs stay open: its owner may go ahead.
+-  **A paid tap names its price.** A voice with no price has no button on the card.
+-  **Which video counts.** One asked for after its storyboard was approved, or one the episode has.
+-  **Raising a channel's level asks first,** with what starts and the estimate of the stories in work.
+-  **Considered and not done.** Offering the recording during the wait with a warning; closing the tabs; a button that
+  says "cost unknown"; no second question before recording (one stray tap would start a paid job).
+-  **Its money.** No budget, cap or running cost changed.
+
+## SW-198: One rule for whose turn it is, the one the episode's page uses (KI-976)
+
+Date: 2026-12-26. Status: in code, not yet deployed (KI-976). Reversible: the code; no migration.
+
+-  **Why.** Home, the badge, Operations and the story's pages disagreed because each had a query of its own. They now
+  take their items from the loader of the episode's page. The rule is not written again in SQL; what is read is shared
+  for 3 seconds (`BOARD_SHARE_MS`).
+-  **What an open question asks is one card,** the names to check included, so nothing is counted twice. A paused
+  channel's stories make no cards. An episode counts as one running production. One that cannot be read is a card, not
+  silence.
+-  **Start times are said, end times never,** until three first renders have been measured. "Started again" is told by
+  what the job had recorded before its present start, not by its count of tries, because a deploy hands the try back.
+-  **Considered and not done.** Correcting Home's sentence only (the badge and the alerts would stay at zero). A fast
+  query of its own (a second copy of the rule).
+-  **Its money.** None.
+
+## SW-199: On a channel with people in every shot, the planner is told last what its stage can draw; new checks warn and never block (KI-977)
+
+Date: 2026-12-26. Status: in code, not yet deployed (KI-977). Reversible: the code, but the two new warning names (`WRITTEN_DEVICE`, `NO_PERSON_LISTED`) have to stay: a storyboard saved with one cannot be opened by code that does not know it.
+
+-  **Told after everything else,** because the look's notes, the story and the script ask for words on screen, and the
+  last instruction is the one that counts.
+-  **A repair sees each shot whole.** A field it empties is given back. After words that a person typed only the
+  purpose, the description and the place are, and the rest is noted: undoing its owner's words is the worse fault. A
+  place goes only where the words take it away or move the shot.
+-  **Considered and not done.** Forbidding every caption: some rules still ask for one, and a plan could then be
+  blocked with a paid re-plan as the only way out; a doubt spoken over a chart now counts as its caption. Code that
+  adds a person to an empty shot: one more paid drawing each. Refusing a repair that loses something: the fault would
+  stay. Two looks of one person told apart by 15 years, or by prison clothes against silence: one man would get two
+  faces (KI-926).
+-  **Its money.** The Judge reads up to 48,000 characters of a storyboard and of a render, 24,000 as before for the
+  rest: the same single call, about US$0.03 dearer. The repair that was already in the budget (about US$0.16) may be
+  used a little more often. No new paid check or cap.
+
+## SW-200: A word never costs a story its people or its things (KI-978)
+
+Date: 2026-12-26. Status: in code, not yet deployed (KI-978). Reversible: the code; a cast already kept for a story stays as it was made.
+
+-  **Who is a group** is decided by the storyboard's cast kind and by the noun of the name. A real person is always
+  one.
+-  **Wording that denies writing ("no lettering") or dictates it ("reading WANTED") is cut,** and the person, the
+  thing, the place or the pose stays. What a person does (writing, reading) is never cut. The painter's own "no text"
+  words and the picture check stay as they are.
+-  **Over the limit of 12** third and then second members of groups go first, then whoever is in the fewest staged
+  shots, never a person already drawn.
+-  **A pose that a scene stages is drawn,** also where nobody ordered it.
+-  **Why now.** A story keeps its cast from its first render on, so a wrong cast would stay for stories 2 to 4.
+-  **Considered and not done.** Keeping the refusals and telling the art director to avoid the words: the prompt
+  itself asks for "no text", so careful answers were punished. Ranking by who alone plays a part: one-shot witnesses
+  could push out the only robber. A higher limit (more paid pictures). Dropping a whole clause that names a badge
+  (lost uniforms).
+-  **Its money.** About 25 to 30 more pictures a story, roughly US$1 to 1.50, inside the render's ceiling and in the
+  estimate.
+
+## SW-201: The name check lets ordinary words go and stays strict on names, and one "go on" at a length holds (KI-979)
+
+Date: 2026-12-26. Status: in code, not yet deployed (KI-979). Reversible: the code; the new stored fields are optional.
+
+-  **Why.** A wrong alarm costs a paid repair and bends a good line. A made-up name in the video is worse, so the
+  check still blocks.
+-  **A word that the dossiers also write in lower case, a plain opening word, a common noun or a noun for an idea is
+  no name where a line opens on it.** A noun that is a person's name too (Law, Hope), known only with a capital, is
+  one unless "is", "was" or the like follows.
+-  **The three length checks are one question.** An answer holds for the same running order up to a minute or 5%
+  further out, whichever is more. A check that was carried is no answer itself, so the length cannot creep.
+-  **Considered and not done.** The name check as a warning (a made-up person could reach the video). Allowed words
+  alone. A list of verbs for people called Law or Hope (no list holds every verb). Carrying a "go on" without a limit
+  (a much longer episode is a new question). A spare, unused fact for the ending (after the pilot).
+-  **Its money.** No budget or cap changed and no new paid check. The writer also reads the stories' narration, a few
+  cents. A cut-off answer is asked for once more inside the job's ceiling.
 
 ## SW-214: A story's preview counts as its storyboard when it was planned on the whole recording (KI-992)
 
