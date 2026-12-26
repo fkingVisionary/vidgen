@@ -89,8 +89,14 @@ export const BIG_THINGS_RULE =
   '- OTHER BIG THINGS TOO: an animal, a statue, a display case, a safe, a bed or a tree the story does something with is a prop on the floor behind the people as well, named plainly for what it is, with its real sizeVsPerson (a safe 0.5, a horse 1, a statue 1.1). A small thing that lies on a table, a desk, a counter, a safe, a bed or in a display case is a prop of its own, and is laid on top of that one. Have each such piece of furniture once: in the description of the PLACE where it belongs to the room, or as a prop where the story does something with it or the room has none, never both. Whoever sits or works at a table is drawn together with it in their pose: cast no table for them.';
 export const PLACE_PART_RULE =
   'Describe the part of the place where the action happens, as seen from where its people stand. The description itself names the place and its things only, never those people: it is painted empty.';
+/** What the cast review is told of a painting: its name may promise a portrait. */
+export const PAINTING_REVIEW_RULE =
+  'A painting is always drawn as a framed landscape with nobody in it, whatever its name says: never a fault.';
 export const SAME_PERSON_RULE =
   'the SAME PERSON: keep their face, skin and features, and change only their age, hair and clothes.';
+export const SAME_PERSON_REVIEW_RULE =
+  'the SAME PERSON at different times: they are meant to look alike, but for their age, hair and clothes. Never ask to ' +
+  'tell them apart by the face.';
 
 /**
  * The art director's rule for map shots where the channel stages its maps (stagesMaps, PILOT-FIX-5a): story 1's third
@@ -403,13 +409,26 @@ function subjectBrief(s: SubjectInput): string {
  * members, who share the group's cast id and are several people.
  */
 function samePeople(subjects: readonly SubjectInput[]): string[] {
+  return onePersonOf(subjects).map((keys) => `- ${keys.join(' and ')} are ${SAME_PERSON_RULE}`);
+}
+function onePersonOf(subjects: readonly SubjectInput[]): string[][] {
   const byId = new Map<string, string[]>();
   for (const s of subjects) {
     if (s.spec.kind !== 'CHARACTER' || !s.spec.castId || s.spec.castKind === 'REAL_GROUP') continue;
     byId.set(s.spec.castId, [...(byId.get(s.spec.castId) ?? []), s.key]);
   }
-  const one = [...byId.values()].filter((keys) => keys.length > 1);
-  return one.map((keys) => `- ${keys.join(' and ')} are ${SAME_PERSON_RULE}`);
+  return [...byId.values()].filter((keys) => keys.length > 1);
+}
+
+/** The characters of a new story's plan who are one person at several times, by their keys: what its review is told. */
+export function samePersonDrawn(
+  characters: readonly Pick<CastPlanCharacter, 'key' | 'subjectKey'>[],
+  subjects: readonly SubjectInput[],
+): string[][] {
+  const drawn = onePersonOf(subjects).map((keys) =>
+    characters.filter((c) => c.subjectKey && keys.includes(c.subjectKey)).map((c) => c.key),
+  );
+  return drawn.filter((keys) => keys.length > 1);
 }
 
 /**
@@ -2158,15 +2177,32 @@ export interface ReviewProp {
  * The review's message: the period, the images, and every item by its number. With `props` (the cut-out cartoon
  * without a guide, PILOT-FIX-5a) the props are on a PROPS SHEET after the CONTACT SHEET, numbered on from its last
  * item, and listed again under PROPS with their names; without them the message is what it always was.
+ *
+ * What the art director was told on purpose is told here too (KI-981), where the video has it: a painting is drawn as a
+ * framed landscape whatever its name says, and `onePerson` (samePersonDrawn) are to look alike. The review asked for
+ * the portrait its name promised, and for two clearly different people, and each such redraw is paid for.
  */
-export function castReviewPrompt(a: { period: string; items: readonly SheetItem[]; anchored: boolean; props?: readonly ReviewProp[] }): string {
+export function castReviewPrompt(a: {
+  period: string;
+  items: readonly SheetItem[];
+  anchored: boolean;
+  props?: readonly ReviewProp[];
+  onePerson?: readonly (readonly string[])[];
+}): string {
   const props = a.props ?? [];
+  // A person is on the sheet standing ("vincenzo") or in poses only ("vincenzo/running").
+  const onSheet = (key: string) => a.items.some((it) => it.key === key || it.key.startsWith(`${key}/`));
+  const alike = (a.onePerson ?? [])
+    .map((keys) => keys.filter(onSheet))
+    .filter((keys) => keys.length > 1)
+    .map((keys) => `${keys.join(' and ')} are ${SAME_PERSON_REVIEW_RULE}`);
   if (!props.length) {
     return [
       `PERIOD: ${a.period}`,
       a.anchored ? 'Images: STYLE ANCHOR, then CONTACT SHEET.' : 'Image: CONTACT SHEET (no style anchor set).',
       'ITEMS:',
       ...a.items.map((it, i) => `${i + 1}. ${it.kind} ${it.key}`),
+      ...alike,
     ].join('\n');
   }
   const sheets = [...(a.items.length ? [`CONTACT SHEET (items 1 to ${a.items.length})`] : []), `PROPS SHEET (items ${a.items.length + 1} to ${a.items.length + props.length})`];
@@ -2182,6 +2218,8 @@ export function castReviewPrompt(a: { period: string; items: readonly SheetItem[
     ...props.map((p, i) => `${a.items.length + i + 1}. prop ${p.key}`),
     'PROPS (each must be the thing its name says):',
     ...props.map(told),
+    ...(props.some((p) => p.description === FRAMED_PICTURE) ? [PAINTING_REVIEW_RULE] : []),
     ...(props.some((p) => p.flies) ? [FRONTS_REVIEW_LINE] : []),
+    ...alike,
   ].join('\n');
 }

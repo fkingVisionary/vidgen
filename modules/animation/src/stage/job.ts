@@ -74,6 +74,7 @@ import {
   artDirectionSystemPrompt,
   castReviewPrompt,
   castReviewSystemPrompt,
+  samePersonDrawn,
   CAST_PLAN_LIMITS_LINE,
   checkCastPlan,
   contactSheet,
@@ -153,7 +154,7 @@ import { CAPTIONS_STAGING_SUFFIX } from './captions.ts';
 import { NARRATION_FILE, assembleSpec, captionsBandOf, renderLookOf, renderVariantOf, type AssembledSpec, type SpecScene } from './spec.ts';
 import { deleteChunks, storageChunkStore, sweepChunks } from './chunk-store.ts';
 import { castKeysCheck, decideStoryKeys, heldDrawings, isNewStory, ownAnswer, ownCast, ownKey, ownNeed, ownPath, ownPlan, ownScene, ownsKey, redirectedIn, taggedRows } from './story-keys.ts';
-import { NEW_STORY_SUFFIX, needOfPath, spritePath, type CastIndex, type CastNeed, type CastPlan, type CastPlanCharacter, type ShotInput, type StoryKeys } from './types.ts';
+import { NEW_STORY_SUFFIX, needOfPath, spritePath, type CastIndex, type CastNeed, type CastPlan, type CastPlanCharacter, type ShotInput, type StoryKeys, type SubjectInput } from './types.ts';
 import { SampleJobInput, isSampleInput } from '../sample/contract.ts';
 import { labelSample, sampleSource } from '../sample/render.ts';
 import { runSoundPreview } from '../sample/sound-preview-run.ts';
@@ -810,7 +811,7 @@ class RenderRun {
     const askable = await this.drawAsked(lib, cast);
 
     // 5. The contact-sheet review of the whole cast (one vision call; flagged items redrawn once).
-    const seen = await this.timed('review', () => this.review(lib, cast, plan.scenes, period));
+    const seen = await this.timed('review', () => this.review(lib, cast, plan.scenes, period, inputs.subjects));
     const asked = await this.askedFor(lib, askable);
     const castReview: CastReviewReport = { ...seen, ...(asked.length ? { asked } : {}) };
 
@@ -4082,7 +4083,13 @@ class RenderRun {
 
   // ── The contact-sheet review ─────────────────────────────────────────────
 
-  private async review(lib: CastLibrary, cast: CastState, scenes: readonly PlannedScene[], period: string): Promise<CastReviewReport> {
+  private async review(
+    lib: CastLibrary,
+    cast: CastState,
+    scenes: readonly PlannedScene[],
+    period: string,
+    subjects: readonly SubjectInput[],
+  ): Promise<CastReviewReport> {
     const { ctx, cfg } = this;
     const empty = (note: string): CastReviewReport => ({ ran: false, sheetAssetId: null, consistent: null, distinguishable: null, periodAppropriate: null, flagged: [], notes: [note] });
     const Saved = z.object({ report: z.unknown(), fronts: z.array(z.object({ path: z.string(), key: z.string(), front: z.enum(['left', 'right', 'none']) })).optional() });
@@ -4121,7 +4128,14 @@ class RenderRun {
       const propsSheet = props.length ? await contactSheet(props, items.length + 1) : null;
       const anchor = this.anchors.character;
       const system = castReviewSystemPrompt(this.guideContent!);
-      const content = castReviewPrompt({ period, items, anchored: !!anchor, ...(named.length ? { props: named } : {}) });
+      const onePerson = this.newStory ? samePersonDrawn(this.castPlan?.characters ?? [], subjects) : [];
+      const content = castReviewPrompt({
+        period,
+        items,
+        anchored: !!anchor,
+        ...(named.length ? { props: named } : {}),
+        ...(onePerson.length ? { onePerson } : {}),
+      });
       const pictures = (anchor ? 1 : 0) + (sheet ? 1 : 0) + (propsSheet ? 1 : 0);
       const chars = system.length + content.length + 4000;
       if (!(await this.fitsVision(pictures, chars, 'judge'))) return { report: empty("not run: the review call would pass the render's ceiling less what it keeps for its fixes") };

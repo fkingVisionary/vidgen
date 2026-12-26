@@ -50,12 +50,14 @@ export const SPOKEN_LOOK_SUFFIX = 'spoken-1';
 /**
  * KI-982 (LOOK-4), a new story: the judge scores whether a scene tells the narration's moment, and was never told what
  * is heard over it; a long description pushed the must-shows past the cut of its brief too. It is given both first,
- * and how to weigh them. A new story's render records HEARD_LOOK_SUFFIX in its version; every other judge's prompt and
- * version are as they were. Its scores are not to be held against those of story 1's renders.
+ * and how to weigh them, and that a "portrait of the Duke" is a framed landscape here (KI-981, FRAMED_PICTURE). A new
+ * story's render records HEARD_LOOK_SUFFIX in its version; every other judge's prompt and version are as they were. Its
+ * scores are not to be held against those of story 1's renders.
  */
 export const HEARD_LOOK_RULE =
   'Judge onBrief first against what is heard and what must be shown, then the description. A thing meant to come ' +
-  'later than these two frames is not a fault.';
+  'later than these two frames is not a fault. A painting is always drawn as a framed landscape with nobody in it, ' +
+  'whatever it is said to show: never a fault.';
 export const HEARD_LOOK_SUFFIX = 'heard-1';
 /** The version a judge's call is filed under (toldAsNew: a new story of a channel with staging rules). */
 export const lookPromptVersion = (guide: Pick<ChannelStyleGuideContent, 'profile'>, newStory: boolean): string =>

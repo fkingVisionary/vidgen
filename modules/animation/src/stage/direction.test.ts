@@ -16,20 +16,25 @@ import { visualPolicy } from '../visual-policy.ts';
 import {
   BIG_THINGS_RULE,
   FRAMED_PICTURE,
+  PAINTING_REVIEW_RULE,
   PAINTING_RULE,
   PLACE_PART_RULE,
+  SAME_PERSON_REVIEW_RULE,
   SAME_PERSON_RULE,
   abstractPlace,
+  castReviewPrompt,
   notAThing,
   periodAs,
   planTold,
   plannedThing,
+  samePersonDrawn,
   storyLook,
   thingNamed,
   thingsNamed,
+  type ReviewProp,
 } from './direction.ts';
 import { ART_DIRECTION_MAX_TOKENS, ART_DIRECTION_MAX_TOKENS_CAP, ArtDirectionOutput, artDirectionMaxTokens, artDirectionPrompt, artDirectionSystemPrompt, checkCastPlan, contactSheet, derivedCastPlan, leftOutNote, periodOf, reviewTiles, REVIEW_TILES } from './direction.ts';
-import { DEFAULT_LOOK_THRESHOLD, batches, lookImages, sampleTimes, scoreOf } from './look.ts';
+import { DEFAULT_LOOK_THRESHOLD, batches, lookImages, lookSystemPrompt, sampleTimes, scoreOf } from './look.ts';
 import { placesOf, vehiclesThatFit } from './places.ts';
 import { spritePath, type CastIndex, type ShotInput, type StageWord } from './types.ts';
 
@@ -142,6 +147,34 @@ describe('the art director', () => {
     expect(was).not.toMatch(/must show|SAME PERSON/);
     const still = { ...brief, people: false };
     expect(artDirectionPrompt({ ...still, newStory: true })).toBe(artDirectionPrompt(still));
+
+    // The review of their drawings is told the same, where both are on its sheet, one of them in a pose only.
+    const played = [
+      { key: 'tom-boy', subjectKey: 'CS11' },
+      { key: 'tom', subjectKey: 'CS12' },
+      { key: 'florist-1', subjectKey: 'CS03' },
+      { key: 'passer-by', subjectKey: null },
+    ];
+    const onePerson = samePersonDrawn(played, subjects);
+    expect(onePerson).toEqual([['tom-boy', 'tom']]);
+    const item = (kind: 'character' | 'pose', key: string) => ({ kind, key, bytes: new Uint8Array() });
+    const items = [item('character', 'florist-1'), item('character', 'tom'), item('pose', 'tom-boy/running')];
+    const asked = { period: 'p', items, anchored: true };
+    expect(castReviewPrompt({ ...asked, onePerson }).split('\n').at(-1)).toBe(
+      `tom-boy and tom are ${SAME_PERSON_REVIEW_RULE}`,
+    );
+    const alone = { ...asked, items: items.slice(0, 2) };
+    expect(castReviewPrompt({ ...alone, onePerson })).toBe(castReviewPrompt(alone));
+  });
+
+  it('KI-981: a portrait drawn as a framed landscape is no fault, for the cast review and for the look judge', () => {
+    const portrait = { key: 'portrait', name: 'Portrait of the Duke', description: FRAMED_PICTURE, drawnAs: null };
+    const crowbar = { key: 'crowbar', name: 'Crowbar', description: 'a black iron crowbar', drawnAs: null };
+    const review = (props: ReviewProp[]) => castReviewPrompt({ period: 'p', items: [], anchored: true, props });
+    expect(review([crowbar, portrait]).split('\n').at(-1)).toBe(PAINTING_REVIEW_RULE);
+    expect(review([crowbar])).not.toContain(PAINTING_REVIEW_RULE);
+    expect(lookSystemPrompt(sayWhat, true, true)).toMatch(/drawn as a framed landscape .* never a fault/);
+    expect(lookSystemPrompt(sayWhat, true)).not.toContain('framed landscape');
   });
 
   it('KI-929: takes the period from the most named era that says when, and from the most named one where none does', () => {
